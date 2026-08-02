@@ -59,9 +59,19 @@ are just shell commands you name: `go test ./...`, `cargo test`, `make check`,
   `answer`) behind a hard chat-id allowlist; same commands in the CLI
 - Crash-safe by construction: daemon restarts adopt in-flight runs
 
-**Not yet (deliberately):** REST/WebSocket API (v0.2), approvals with interactive
-buttons (v0.2), second agent + second channel (v0.5), web dashboard (v0.5),
-out-of-process plugin protocol (v1.0). Roadmap: ARCHITECTURE.md §10.
+## What's in v0.2
+
+- **Publishing** — when gates pass, push the branch and open a GitHub PR whose body
+  is the run's ledger. Opt-in per project; stores no credentials (uses your `git`
+  and `gh` logins); idempotent, so a retry updates the PR instead of duplicating it;
+  never merges — that stays yours.
+- **REST /v1 + WebSocket** — submit tasks and steer runs from your own products or a
+  webhook. Loopback by default; refuses to bind publicly without a token.
+
+**Not yet (deliberately):** CI feedback loop and chat-submitted tasks (v0.3),
+approvals with interactive buttons (v0.3), second agent + second channel (v0.5),
+web dashboard (v0.5), out-of-process plugin protocol (v1.0). Roadmap:
+ARCHITECTURE.md §10.
 
 ## Terms-of-service stance
 

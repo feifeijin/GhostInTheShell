@@ -64,6 +64,8 @@ class Daemon:
                                                  cfg.telegram.allowed_chat_ids))
         self._stop = asyncio.Event()
         self.started = asyncio.Event()  # readiness: store migrated, scheduler running
+        self._api_server = None
+        self._api_task: asyncio.Task | None = None
 
     async def run(self) -> None:
         await self.store.connect()
@@ -76,10 +78,12 @@ class Daemon:
                  self.registry.names(), [c.name for c in self.channels],
                  self.cfg.max_concurrent)
         await self.scheduler.start()
+        await self._start_api()
         self._install_signal_handlers()
         self.started.set()
         await self._stop.wait()
         log.info("shutting down: checkpointing in-flight runs")
+        await self._stop_api()
         await self.scheduler.stop()
         for channel in self.channels:
             try:
@@ -88,6 +92,38 @@ class Daemon:
                 log.exception("channel %s failed to stop", channel.name)
         await self.bus.publish(PlatformEvent(kind=EventKind.DAEMON, data={"event": "stopped"}))
         await self.store.close()
+
+    async def _start_api(self) -> None:
+        """Serve REST/WS in-process, so the API sees the same store and event bus."""
+        if not self.cfg.api.enabled:
+            return
+        problem = self.cfg.api.validate_exposure()
+        if problem:
+            log.error("API not started: %s", problem)
+            return
+        import uvicorn
+
+        from shellmate.api.app import create_app
+
+        app = create_app(self.store, self.bus, token=self.cfg.api.token,
+                         worktrees_dir=self.cfg.worktrees_dir)
+        config = uvicorn.Config(app, host=self.cfg.api.host, port=self.cfg.api.port,
+                                log_level=self.cfg.log_level.lower(), access_log=False)
+        self._api_server = uvicorn.Server(config)
+        self._api_server.install_signal_handlers = lambda: None  # the daemon owns signals
+        self._api_task = asyncio.create_task(self._api_server.serve(), name="api")
+        log.info("API listening on http://%s:%d%s (token %s)",
+                 self.cfg.api.host, self.cfg.api.port, "/v1",
+                 "required" if self.cfg.api.token else "not set — loopback only")
+
+    async def _stop_api(self) -> None:
+        if self._api_server is not None:
+            self._api_server.should_exit = True
+        if self._api_task is not None:
+            try:
+                await asyncio.wait_for(self._api_task, timeout=10)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                self._api_task.cancel()
 
     def request_stop(self) -> None:
         self._stop.set()

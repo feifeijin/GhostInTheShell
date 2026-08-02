@@ -112,6 +112,55 @@ through the identical handler, so behaviour can't drift between the two.
 
 ---
 
+## 4b. Let it open the PR for you (v0.2)
+
+Opt in per project, and a run that passes its gates pushes a branch and opens a
+pull request — then stops. ShellMate never merges; you do that on GitHub.
+
+```bash
+sm project add ~/code/resumespy --gate "npm ci && npm run build" --publish
+#   --remote upstream     push somewhere other than origin
+#   --base develop        PR against a branch other than the repo default
+```
+
+Requirements: the GitHub CLI (`gh auth login`) and a working `git push`.
+**ShellMate stores no token** — it uses your existing git and `gh` logins, so a
+compromised daemon leaks no new credential.
+
+What you get: a branch named for the task (`agent/toolbar-tools-link-b4f796`, not
+`shellmate/run_...`), and a PR whose body is the run's ledger — goal, plan,
+progress, gate results, token usage — plus a reminder that an unsupervised agent
+wrote it.
+
+```bash
+sm run show <id>          # includes the PR url once published
+```
+
+Safety behaviour worth knowing: publishing is skipped when gates fail; transient
+network failures retry with backoff; auth or permission failures fail immediately
+and tell you the work is still safe on the local branch. Re-publishing updates the
+existing PR instead of opening a second one.
+
+## 4c. Drive it from your own code (v0.2 REST API)
+
+Turn it on in config (`[api] enabled = true`), then:
+
+```bash
+curl localhost:8787/healthz
+curl -X POST localhost:8787/v1/tasks -H 'content-type: application/json' \
+     -d '{"project":"resumespy","title":"Add caching","prompt":"..."}'
+curl "localhost:8787/v1/runs?active=true"
+curl -X POST localhost:8787/v1/runs/<id>/answer -H 'content-type: application/json' \
+     -d '{"text":"use redis"}'
+```
+
+Live event stream: `ws://localhost:8787/v1/events/stream`.
+
+It binds to loopback and refuses to start on a public address without
+`api.token` set (or `SHELLMATE_API_TOKEN`). Reach it remotely over SSH or
+Tailscale rather than exposing the port. This is also the integration point for
+IM tools — point a webhook at `/v1/tasks` instead of writing a bot per platform.
+
 ## 5. Review and merge — this part is plain git
 
 ```bash

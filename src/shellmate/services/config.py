@@ -15,6 +15,7 @@ else:  # pragma: no cover - exercised on 3.10 CI
 
 ENV_CONFIG = "SHELLMATE_CONFIG"
 ENV_TG_TOKEN = "SHELLMATE_TELEGRAM_TOKEN"
+ENV_API_TOKEN = "SHELLMATE_API_TOKEN"
 
 DEFAULT_LOCATIONS = [
     Path("./shellmate.toml"),
@@ -31,6 +32,14 @@ log_level = "INFO"
 # removes all friction and all guardrails. Choose deliberately.
 permission_mode = "acceptEdits"
 
+[api]
+# REST + WebSocket, for your own products and webhooks. Loopback-only unless you
+# set a token; reach it remotely over SSH or Tailscale rather than exposing it.
+enabled = false
+host = "127.0.0.1"
+port = 8787
+# token = "..."                     # or set SHELLMATE_API_TOKEN
+
 [telegram]
 # token = "123456:ABC..."           # or set SHELLMATE_TELEGRAM_TOKEN
 # allowed_chat_ids = [123456789]    # REQUIRED allowlist; empty = telegram disabled
@@ -43,6 +52,25 @@ class TelegramConfig(BaseModel):
 
     def enabled(self) -> bool:
         return bool(self.token and self.allowed_chat_ids)
+
+
+class ApiConfig(BaseModel):
+    """REST/WebSocket API. Loopback-only by default; a token is required to leave it."""
+
+    enabled: bool = False
+    host: str = "127.0.0.1"
+    port: int = 8787
+    token: str | None = None
+
+    def is_loopback(self) -> bool:
+        return self.host in {"127.0.0.1", "::1", "localhost"}
+
+    def validate_exposure(self) -> str | None:
+        """Refuse to listen off-loopback without a token. Returns an error message."""
+        if self.enabled and not self.is_loopback() and not self.token:
+            return (f"api.host is {self.host} (not loopback) but api.token is unset — "
+                    "set a token, or bind to 127.0.0.1 and reach it over SSH/Tailscale")
+        return None
 
 
 class Config(BaseModel):
@@ -58,6 +86,7 @@ class Config(BaseModel):
     publish_provider: str | None = "github"
     resume_jitter_s: tuple[float, float] = (30.0, 180.0)
     log_level: str = "INFO"
+    api: ApiConfig = Field(default_factory=lambda: ApiConfig())
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
 
     # -- derived paths -----------------------------------------------------
@@ -103,6 +132,9 @@ def load_config(explicit: str | None = None) -> Config:
     env_token = os.environ.get(ENV_TG_TOKEN)
     if env_token:
         cfg.telegram.token = env_token
+    env_api = os.environ.get(ENV_API_TOKEN)
+    if env_api:
+        cfg.api.token = env_api
     return cfg
 
 
