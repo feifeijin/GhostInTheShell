@@ -1,0 +1,316 @@
+"""ShellMate CLI: a thin client of the store (v0.1; REST client in v0.2 — ADR-0002).
+
+Steering commands (pause/resume/cancel/answer/status) reuse the exact same
+CommandHandler as the chat channels, so semantics never drift between surfaces.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import typer
+
+from shellmate import __version__
+from shellmate.adapters.store.sqlite import SqliteStore
+from shellmate.core import fsm
+from shellmate.core.models import Project, Task
+from shellmate.core.ports import InboundCommand
+from shellmate.services.bus import EventBus
+from shellmate.services.commands import CommandHandler
+from shellmate.services.config import (
+    DEFAULT_LOCATIONS,
+    Config,
+    load_config,
+    write_sample_config,
+)
+from shellmate.services.workspace import GitError, WorkspaceManager
+
+app = typer.Typer(help="ShellMate — supervisory control plane for coding agents",
+                  no_args_is_help=True)
+project_app = typer.Typer(help="Manage projects", no_args_is_help=True)
+task_app = typer.Typer(help="Manage tasks", no_args_is_help=True)
+run_app = typer.Typer(help="Steer runs", no_args_is_help=True)
+events_app = typer.Typer(help="Inspect the event log", no_args_is_help=True)
+daemon_app = typer.Typer(help="Run the daemon", no_args_is_help=True)
+app.add_typer(project_app, name="project")
+app.add_typer(task_app, name="task")
+app.add_typer(run_app, name="run")
+app.add_typer(events_app, name="events")
+app.add_typer(daemon_app, name="daemon")
+
+_state: dict = {"config": None}
+
+
+@app.callback()
+def _main(config: str | None = typer.Option(None, "--config", "-c",
+                                               help="Path to config TOML")) -> None:
+    _state["config"] = config
+
+
+def _cfg() -> Config:
+    return load_config(_state["config"])
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+async def _open_store(cfg: Config) -> SqliteStore:
+    store = SqliteStore(cfg.db_path)
+    await store.connect()
+    await store.migrate()
+    return store
+
+
+async def _steer(verb: str, args: list[str]) -> str:
+    cfg = _cfg()
+    store = await _open_store(cfg)
+    try:
+        handler = CommandHandler(store, EventBus(store))
+        return await handler.handle(InboundCommand(
+            verb=verb, args=args, raw=f"{verb} {' '.join(args)}",
+            channel="cli", sender="local"))
+    finally:
+        await store.close()
+
+
+# -- top level ---------------------------------------------------------------
+@app.command()
+def version() -> None:
+    """Print the ShellMate version."""
+    typer.echo(f"shellmate {__version__}")
+
+
+@app.command()
+def init(path: str | None = typer.Option(None, help="Config file to create")) -> None:
+    """Create a sample config and the data directory."""
+    target = Path(path).expanduser() if path else DEFAULT_LOCATIONS[-1]
+    write_sample_config(target)
+    cfg = load_config(str(target))
+    cfg.data_path.mkdir(parents=True, exist_ok=True)
+    typer.echo(f"config: {target}")
+    typer.echo(f"data:   {cfg.data_path}")
+    typer.echo("next:   shellmate project add <path>  →  shellmate task submit …  "
+               "→  shellmate daemon run")
+
+
+@app.command()
+def status() -> None:
+    """Overview of tasks and in-flight runs."""
+    typer.echo(_run(_steer("status", [])))
+
+
+# -- project -----------------------------------------------------------------
+@project_app.command("add")
+def project_add(
+    path: str = typer.Argument(..., help="Path to a git repository"),
+    name: str | None = typer.Option(None, help="Project name (default: dir name)"),
+    agent: str = typer.Option("claude-code", help="Default agent"),
+    gate: list[str] = typer.Option([], help="Gate command (repeatable)"),  # noqa: B008 - typer idiom
+    publish: bool = typer.Option(False, "--publish/--no-publish",
+                                 help="Push the run's branch and open a PR when gates pass"),
+    remote: str = typer.Option("origin", help="Remote to push to"),
+    base: str | None = typer.Option(None, help="PR base branch (default: repo default)"),
+) -> None:
+    """Register a project (must be a git repo with at least one commit)."""
+    resolved = str(Path(path).expanduser().resolve())
+
+    async def go() -> str:
+        cfg = _cfg()
+        try:
+            await WorkspaceManager(cfg.worktrees_dir).validate_project(resolved)
+        except GitError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        store = await _open_store(cfg)
+        try:
+            project = Project(name=name or Path(resolved).name, path=resolved,
+                              default_agent=agent, gates=list(gate),
+                              publish=publish, remote=remote, base_branch=base)
+            await store.upsert_project(project)
+            extra = (f"; publishes to {remote}" + (f" (base {base})" if base else "")
+                     if publish else "; publishing off")
+            return f"project '{project.name}' registered ({project.id}){extra}"
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+@project_app.command("list")
+def project_list() -> None:
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            projects = await store.list_projects()
+            if not projects:
+                return "no projects registered"
+            return "\n".join(f"{p.name:20} agent={p.default_agent:12} "
+                             f"gates={len(p.gates)} "
+                             f"publish={'yes' if p.publish else 'no':3} {p.path}"
+                             for p in projects)
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+# -- task --------------------------------------------------------------------
+@task_app.command("submit")
+def task_submit(
+    project: str = typer.Argument(..., help="Project name or id"),
+    prompt: str = typer.Argument(..., help="What the agent should do"),
+    title: str | None = typer.Option(None, help="Short title"),
+    agent: str | None = typer.Option(None, help="Override the project's agent"),
+    priority: int = typer.Option(100, help="Lower dispatches first"),
+) -> None:
+    """Queue a task; the daemon dispatches it when capacity and quota allow."""
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            proj = await store.get_project(project)
+            if proj is None:
+                raise typer.BadParameter(f"no project '{project}'")
+            task = Task(project_id=proj.id, title=title or prompt[:60], prompt=prompt,
+                        agent=agent, priority=priority)
+            await store.add_task(task)
+            return f"queued {task.id} on '{proj.name}' (priority {priority})"
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+@task_app.command("list")
+def task_list() -> None:
+    typer.echo(_run(_steer("tasks", [])))
+
+
+# -- run ---------------------------------------------------------------------
+@run_app.command("list")
+def run_list(all: bool = typer.Option(False, "--all", help="Include finished runs")) -> None:
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            runs = await store.list_runs()
+            if not all:
+                runs = [r for r in runs if r.state not in fsm.TERMINAL_STATES]
+            if not runs:
+                return "no runs"
+            lines = []
+            for r in runs:
+                extra = f" resume~{r.resume_at.strftime('%H:%M')}" if r.resume_at else ""
+                lines.append(f"{r.id} {r.state.value:14} attempt={r.attempt} "
+                             f"${r.usage.cost_usd:.2f}{extra} branch={r.branch}")
+            return "\n".join(lines)
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+@run_app.command("show")
+def run_show(run_id: str) -> None:
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            runs = await store.list_runs()
+            matches = [r for r in runs if r.id == run_id or r.id.endswith(run_id)]
+            if len(matches) != 1:
+                return f"need exactly one match for '{run_id}', got {len(matches)}"
+            r = matches[0]
+            lines = [f"run       {r.id}  ({r.state.value}, desired {r.desired_state.value})",
+                     f"task      {r.task_id}  attempt {r.attempt}",
+                     f"agent     {r.agent}  session={r.session_id} "
+                     f"resumable={r.session_resumable}",
+                     f"worktree  {r.worktree_path}",
+                     f"branch    {r.branch}",
+                     f"usage     in={r.usage.tokens_in} out={r.usage.tokens_out} "
+                     f"${r.usage.cost_usd:.2f}",
+                     f"error     {r.error or '-'}"]
+            if r.pr_url or r.published_branch:
+                lines.append(f"published {r.published_branch or '-'}  {r.pr_url or ''}")
+            if r.resume_at:
+                lines.append(f"resume_at {r.resume_at.isoformat()}")
+            if r.pending_question:
+                lines.append(f"question  {r.pending_question}")
+            lines.append("--- recent events ---")
+            for ev in await store.tail_events(12, run_id=r.id):
+                lines.append(f"{ev.ts.strftime('%m-%d %H:%M:%S')} {ev.kind} "
+                             f"{str(ev.data)[:90]}")
+            return "\n".join(lines)
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+@run_app.command("ledger")
+def run_ledger(run_id: str) -> None:
+    """Print a run's ledger: its goal, plan, progress and open questions."""
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            runs = await store.list_runs()
+            matches = [r for r in runs if r.id == run_id or r.id.endswith(run_id)]
+            if len(matches) != 1:
+                return f"need exactly one match for '{run_id}', got {len(matches)}"
+            run = matches[0]
+            if run.worktree_path:
+                from shellmate.services.ledger import Ledger
+                text = Ledger(run.worktree_path).read()
+                if text:
+                    return text
+            ckpt = await store.latest_checkpoint(run.id)  # worktree gone: use snapshot
+            if ckpt and ckpt.ledger:
+                return ckpt.ledger
+            task = await store.get_task(run.task_id)
+            return f"no ledger yet. original goal:\n\n{task.prompt}" if task else "no ledger"
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+@run_app.command("pause")
+def run_pause(run_id: str) -> None:
+    typer.echo(_run(_steer("pause", [run_id])))
+
+
+@run_app.command("resume")
+def run_resume(run_id: str) -> None:
+    typer.echo(_run(_steer("resume", [run_id])))
+
+
+@run_app.command("cancel")
+def run_cancel(run_id: str) -> None:
+    typer.echo(_run(_steer("cancel", [run_id])))
+
+
+@run_app.command("answer")
+def run_answer(run_id: str, text: str) -> None:
+    typer.echo(_run(_steer("answer", [run_id, text])))
+
+
+# -- events ------------------------------------------------------------------
+@events_app.command("tail")
+def events_tail(n: int = typer.Option(30, "-n"),
+                run_id: str | None = typer.Option(None, "--run")) -> None:
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            events = await store.tail_events(n, run_id=run_id)
+            if not events:
+                return "no events"
+            return "\n".join(f"{e.ts.strftime('%m-%d %H:%M:%S')} {e.kind:24} "
+                             f"run={e.run_id or '-':16} {str(e.data)[:80]}"
+                             for e in events)
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+# -- daemon ------------------------------------------------------------------
+@daemon_app.command("run")
+def daemon_run() -> None:
+    """Run the daemon in the foreground (systemd's job in production)."""
+    from shellmate.daemon import main as daemon_main
+    daemon_main(_state["config"])
+
+
+if __name__ == "__main__":
+    app()

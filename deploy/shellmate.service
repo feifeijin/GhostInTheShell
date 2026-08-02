@@ -1,0 +1,30 @@
+# ShellMate daemon — user-level systemd unit.
+#
+# Install:
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/shellmate.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now shellmate
+#   loginctl enable-linger $USER        # keep it running after you log out
+#
+# Logs:  journalctl --user -u shellmate -f
+#        (JSON event log also at ~/.local/share/shellmate/logs/daemon.jsonl)
+
+[Unit]
+Description=ShellMate — supervisory control plane for coding agents
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/shellmate daemon run
+Restart=on-failure
+RestartSec=5
+# The daemon checkpoints in-flight runs on TERM and adopts them on restart.
+TimeoutStopSec=60
+Environment=PYTHONUNBUFFERED=1
+# Optional: keep the Telegram token out of the config file:
+# Environment=SHELLMATE_TELEGRAM_TOKEN=123456:ABC...
+
+[Install]
+WantedBy=default.target
