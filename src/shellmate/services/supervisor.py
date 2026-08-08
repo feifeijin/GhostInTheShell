@@ -42,6 +42,7 @@ from shellmate.services.notify import Notifier
 from shellmate.services.publish import Publisher
 from shellmate.services.quota import QuotaTracker
 from shellmate.services.registry import AgentRegistry
+from shellmate.services.roles import policy_for
 from shellmate.services.workspace import WorkspaceManager
 from shellmate.sessions.transcript import TranscriptWriter
 
@@ -382,11 +383,20 @@ class RunSupervisor:
     # -- session mechanics -------------------------------------------------
     async def _start_session(self, run: Run, task, project, adapter,
                              instructions: str, resume_sid: str | None) -> None:
+        # A Scrum run carries a role, which decides its system prompt and permissions
+        # (ADR-0004). A standalone v0.1 run keeps the original ledger discipline
+        # prompt and the configured permission mode.
+        if run.task_execution_id:
+            policy = policy_for(run.role)
+            system_append, permission_mode = policy.system_append, policy.permission_mode
+        else:
+            system_append, permission_mode = SYSTEM_APPEND, self.d.cfg.permission_mode
         ctx = StartContext(
             run=run, task=task, project=project, workdir=run.worktree_path,
             instructions=instructions, resume_session_id=resume_sid,
-            extra={"system_append": SYSTEM_APPEND,
-                   "permission_mode": self.d.cfg.permission_mode})
+            extra={"system_append": system_append,
+                   "permission_mode": permission_mode,
+                   "role": run.role.value})
         self._session = await adapter.start(ctx)
         self._queue: asyncio.Queue = asyncio.Queue()
         self._pump = asyncio.create_task(self._pump_events())
