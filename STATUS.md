@@ -25,9 +25,6 @@
 >    at least one field to come back differently than documented.
 >
 > Then **K2**, the ADO `VcsProvider` — pull requests still go through GitHub.
->
-> Still outstanding for you, whenever convenient: `bash scripts/test-v02.sh publish`
-> (the live push+PR path has still never run for real).
 
 ---
 
@@ -44,7 +41,7 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | 3 | Real-world proof (ResumeSpyWeb) | ✅ | 2026-08-01 | run `b4f796c554`: 8 files, 403 insertions, merged |
 | 4 | v0.2 roadmap (Scrum, Human Boundary) | ✅ | 2026-08-02 | [PLAN-v0.2.md](PLAN-v0.2.md) |
 
-### v0.2 — Scrum Orchestration · 10 / 11 phases
+### v0.2 — Scrum Orchestration · 10.5 / 11 phases
 
 | Phase | What | Status | Date | Commit | Notes |
 |---|---|---|---|---|---|
@@ -58,7 +55,7 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | H | Sprint artifacts (Demo + Retro) | ✅ | 2026-08-08 | `ac14d34` | +17 tests. Derived from events, never accumulated; written to the data dir, never into your repo |
 | I | Sprint acceptance test | ✅ | 2026-08-08 | `782cb2a` | **The definition of done.** +10 scenario tests; found 5 real bugs (see log) |
 | J | Docs + ADRs + verification | ✅ | 2026-08-08 | `f0e95aa` | ADRs 0003–0014, ARCHITECTURE §16, docs/SPRINTS.md, `test-v02.sh sprint` |
-| K | Azure DevOps enterprise validation | 🔄 | 2026-08-08 | `pending` | K1/K3/K4 done (+33 tests, all against recorded payloads). Left: K2 the ADO VcsProvider, and K5/K6 — a real sprint, which needs your ADO org |
+| K | Azure DevOps enterprise validation | 🔄 | 2026-08-08 | `4d60697` | K1/K3/K4 done (+33 tests, all against recorded payloads). Left: K2 the ADO VcsProvider, and K5/K6 — a real sprint, which needs your ADO org |
 
 ---
 
