@@ -1,4 +1,13 @@
-# ShellMate v0.1 — Implementation Plan
+# ShellMate v0.1 — Implementation Plan (COMPLETE — historical record)
+
+> **Status: delivered.** All 45 tasks below are done, plus a follow-on increment
+> (publishing + REST API) recorded in ARCHITECTURE.md §10. The product direction has
+> since changed: v0.1 is now positioned as the **Agent Control Plane foundation**, and
+> the next phase is Scrum orchestration built on top of it.
+>
+> **The active plan is [PLAN-v0.2.md](PLAN-v0.2.md).** This file is kept unchanged as
+> the record of how the runtime was built.
+
 
 **Scope:** the MVP defined in ARCHITECTURE.md §10 — *"an unattended run crossing quota windows ends with a reviewable branch and a notification trail, zero manual input."*
 **Method:** small tasks, phase by phase; tests at every phase boundary; git commit per phase.
