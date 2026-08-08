@@ -76,6 +76,9 @@ async def test_e2e_quota_cycle_through_the_daemon(tmp_path):
         done = await wait_for(daemon.store, lambda s: _task_done(s, task.id))
         assert done.state is TaskState.COMPLETED
 
+        # The run is the unit of work; the task is the rollup. Ordering is asserted
+        # here because a completed task pointing at an unfinished run would be a
+        # crash-inconsistent pair.
         runs = await daemon.store.list_runs(task_id=task.id)
         assert len(runs) == 1
         run = runs[0]

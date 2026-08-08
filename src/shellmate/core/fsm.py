@@ -6,7 +6,7 @@ a bug in control logic must never be silently persisted.
 
 from __future__ import annotations
 
-from shellmate.core.models import RunState
+from shellmate.core.models import RunState, SprintExecutionState, TaskExecutionState
 
 S = RunState
 
@@ -55,5 +55,90 @@ def can(current: RunState, new: RunState) -> bool:
 def transition(current: RunState, new: RunState) -> RunState:
     """Validate and return the new state; raise IllegalTransition otherwise."""
     if not can(current, new):
+        raise IllegalTransition(current, new)
+    return new
+
+
+# ── v0.2: Task execution FSM ────────────────────────────────────────────────
+# One layer above the Run FSM. A Task execution spans many Runs (developer,
+# reviewer, fix) and owns the branch; the Run FSM below it is unchanged.
+
+T = TaskExecutionState
+
+TASK_TRANSITIONS: dict[TaskExecutionState, frozenset[TaskExecutionState]] = {
+    T.DISCOVERED: frozenset({T.READY, T.BLOCKED, T.CANCELLED}),
+    T.READY: frozenset({T.IN_PROGRESS, T.BLOCKED, T.CANCELLED, T.NEEDS_HUMAN}),
+    # IN_PROGRESS self-edge: the next ordered Subtask of the same Task.
+    T.IN_PROGRESS: frozenset({T.IN_PROGRESS, T.IN_REVIEW, T.NEEDS_HUMAN, T.BLOCKED,
+                              T.CANCELLED}),
+    T.IN_REVIEW: frozenset({T.REWORK, T.PUBLISHING, T.NEEDS_HUMAN, T.BLOCKED,
+                            T.CANCELLED}),
+    T.REWORK: frozenset({T.IN_REVIEW, T.NEEDS_HUMAN, T.BLOCKED, T.CANCELLED}),
+    # PUBLISHING self-edge: transient push/PR failure retried with backoff.
+    T.PUBLISHING: frozenset({T.PUBLISHING, T.IN_PR_REVIEW, T.NEEDS_HUMAN, T.BLOCKED,
+                             T.CANCELLED}),
+    T.IN_PR_REVIEW: frozenset({T.PR_REWORK, T.AWAITING_MERGE, T.MERGING, T.NEEDS_HUMAN,
+                               T.BLOCKED, T.CANCELLED}),
+    T.PR_REWORK: frozenset({T.IN_PR_REVIEW, T.NEEDS_HUMAN, T.BLOCKED, T.CANCELLED}),
+    T.AWAITING_MERGE: frozenset({T.MERGING, T.DONE, T.NEEDS_HUMAN, T.CANCELLED}),
+    T.MERGING: frozenset({T.DONE, T.NEEDS_HUMAN, T.BLOCKED, T.CANCELLED}),
+    # NEEDS_HUMAN returns to whatever it left; the coordinator supplies the target.
+    T.NEEDS_HUMAN: frozenset({T.READY, T.IN_PROGRESS, T.IN_REVIEW, T.REWORK,
+                              T.PUBLISHING, T.IN_PR_REVIEW, T.PR_REWORK,
+                              T.AWAITING_MERGE, T.MERGING, T.BLOCKED, T.CANCELLED}),
+    T.DONE: frozenset(),
+    T.BLOCKED: frozenset({T.READY, T.CANCELLED}),   # a human may unblock and retry
+    T.CANCELLED: frozenset(),
+}
+
+TASK_TERMINAL_STATES: frozenset[TaskExecutionState] = frozenset(
+    {T.DONE, T.CANCELLED})
+
+# States where a Task is waiting on something outside ShellMate's control. Like
+# WAITING_QUOTA in the Run FSM, these must NOT hold a concurrency slot — a Task
+# parked for a human decision must not stop the rest of the Sprint (PLAN-v0.2 §3.2).
+TASK_WAIT_STATES: frozenset[TaskExecutionState] = frozenset(
+    {T.NEEDS_HUMAN, T.AWAITING_MERGE, T.IN_PR_REVIEW, T.BLOCKED})
+
+# States in which ShellMate is actively spending quota on this Task.
+TASK_WORKING_STATES: frozenset[TaskExecutionState] = frozenset(
+    {T.IN_PROGRESS, T.IN_REVIEW, T.REWORK, T.PUBLISHING, T.PR_REWORK, T.MERGING})
+
+
+def can_task(current: TaskExecutionState, new: TaskExecutionState) -> bool:
+    return new in TASK_TRANSITIONS[current]
+
+
+def transition_task(current: TaskExecutionState,
+                    new: TaskExecutionState) -> TaskExecutionState:
+    if not can_task(current, new):
+        raise IllegalTransition(current, new)
+    return new
+
+
+# ── v0.2: Sprint execution FSM ──────────────────────────────────────────────
+# ShellMate's session over an external sprint. The sprint's own status belongs
+# to the tracker and is never written here.
+
+X = SprintExecutionState
+
+SPRINT_TRANSITIONS: dict[SprintExecutionState, frozenset[SprintExecutionState]] = {
+    X.IDLE: frozenset({X.ACTIVE, X.CLOSED}),
+    X.ACTIVE: frozenset({X.PAUSED, X.REPORTING, X.CLOSED}),
+    X.PAUSED: frozenset({X.ACTIVE, X.CLOSED}),
+    X.REPORTING: frozenset({X.CLOSED, X.ACTIVE}),  # back to ACTIVE if a task reopens
+    X.CLOSED: frozenset(),
+}
+
+SPRINT_TERMINAL_STATES: frozenset[SprintExecutionState] = frozenset({X.CLOSED})
+
+
+def can_sprint(current: SprintExecutionState, new: SprintExecutionState) -> bool:
+    return new in SPRINT_TRANSITIONS[current]
+
+
+def transition_sprint(current: SprintExecutionState,
+                      new: SprintExecutionState) -> SprintExecutionState:
+    if not can_sprint(current, new):
         raise IllegalTransition(current, new)
     return new

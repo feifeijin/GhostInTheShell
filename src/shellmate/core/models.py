@@ -136,6 +136,174 @@ class Checkpoint(BaseModel):
     reason: str = ""
 
 
+# ── v0.2 Scrum execution ────────────────────────────────────────────────────
+# These record what ShellMate *did*, keyed by the tracker's identity for what to do.
+# None of them is a Scrum entity: no Sprint, Task or Subtask is owned here (ADR-0011).
+
+
+class OperatingMode(str, Enum):
+    """Where the Human Boundary sits (PLAN-v0.2 §1.3)."""
+
+    SOLO = "solo"    # no other humans involved; may post and (opt-in) auto-merge
+    TEAM = "team"    # human-to-human interaction always escalates; drafts, never sends
+
+
+class SprintExecutionState(str, Enum):
+    """ShellMate's execution session over an external sprint — not the sprint's own
+    status, which belongs to the tracker."""
+
+    IDLE = "IDLE"
+    ACTIVE = "ACTIVE"
+    PAUSED = "PAUSED"
+    REPORTING = "REPORTING"
+    CLOSED = "CLOSED"
+
+
+class TaskExecutionState(str, Enum):
+    DISCOVERED = "DISCOVERED"
+    READY = "READY"
+    IN_PROGRESS = "IN_PROGRESS"
+    IN_REVIEW = "IN_REVIEW"
+    REWORK = "REWORK"
+    PUBLISHING = "PUBLISHING"
+    IN_PR_REVIEW = "IN_PR_REVIEW"
+    PR_REWORK = "PR_REWORK"
+    AWAITING_MERGE = "AWAITING_MERGE"
+    MERGING = "MERGING"
+    NEEDS_HUMAN = "NEEDS_HUMAN"
+    DONE = "DONE"
+    BLOCKED = "BLOCKED"
+    CANCELLED = "CANCELLED"
+
+
+class EscalationReason(str, Enum):
+    """Why ShellMate stopped at the Human Boundary. Recorded on every escalation so
+    the intervention rate (PLAN-v0.2 §1.5) is computable from events alone."""
+
+    NEEDS_HUMAN_DECISION = "needs_human_decision"
+    NEEDS_HUMAN_TO_HUMAN = "needs_human_to_human_communication"
+    AMBIGUOUS_REQUIREMENT = "ambiguous_requirement"
+    REVIEW_ITERATIONS_EXHAUSTED = "review_iterations_exhausted"
+    PR_ITERATIONS_EXHAUSTED = "pr_iterations_exhausted"
+    MERGE_AUTHORITY = "merge_authority"
+    POLICY_BLOCK = "policy_block"
+    UNRECOVERABLE_ERROR = "unrecoverable_error"
+
+
+class AgentRole(str, Enum):
+    """A role is prompt composition and policy, not a different adapter."""
+
+    DEVELOPER = "developer"
+    REVIEWER = "reviewer"
+
+
+class ReviewKind(str, Enum):
+    LOCAL = "local"   # AI reviewer, before push
+    PR = "pr"         # human or bot feedback on the pull request
+
+
+class ReviewVerdict(str, Enum):
+    APPROVED = "approved"
+    CHANGES_REQUESTED = "changes_requested"
+    ERROR = "error"   # missing/unparseable verdict — never treated as approval
+
+
+class FindingSeverity(str, Enum):
+    BLOCKING = "blocking"     # costs a review iteration, forces rework
+    ADVISORY = "advisory"     # recorded and surfaced, costs nothing
+
+
+class FindingSource(str, Enum):
+    AI_REVIEW = "ai_review"
+    HUMAN_REVIEW = "human_review"
+    CI = "ci"
+    GATE = "gate"
+
+
+class SprintBudget(BaseModel):
+    """Sprint-wide ceiling. Parallel tasks multiply quota burn (PLAN-v0.2 §6.3)."""
+
+    max_cost_usd: float | None = None
+    max_tokens: int | None = None
+
+    def exceeded_by(self, usage: Usage) -> str | None:
+        if self.max_cost_usd is not None and usage.cost_usd > self.max_cost_usd:
+            return f"sprint cost {usage.cost_usd:.2f} USD > budget {self.max_cost_usd:.2f}"
+        if self.max_tokens is not None and (usage.tokens_in + usage.tokens_out) > self.max_tokens:
+            return f"sprint tokens {usage.tokens_in + usage.tokens_out} > budget {self.max_tokens}"
+        return None
+
+
+class SprintExecution(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("sx"))
+    project_id: str
+    provider: str                      # which ScrumProvider produced the sprint
+    external_sprint_id: str
+    sprint_name: str = ""
+    sprint_goal: str = ""
+    state: SprintExecutionState = SprintExecutionState.IDLE
+    mode: OperatingMode = OperatingMode.SOLO
+    max_concurrent_tasks: int = 2
+    budget: SprintBudget = Field(default_factory=SprintBudget)
+    usage: Usage = Field(default_factory=Usage)
+    started_at: datetime | None = None
+    closed_at: datetime | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class TaskExecution(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("tx"))
+    sprint_execution_id: str
+    project_id: str
+    provider: str
+    external_task_id: str
+    external_url: str = ""
+    title: str = ""                    # cached for notifications/reports only
+    priority: int = 100                # cached from the last tick; provider is truth
+    state: TaskExecutionState = TaskExecutionState.DISCOVERED
+    branch: str | None = None
+    worktree_path: str | None = None
+    published_branch: str | None = None
+    pr_url: str | None = None
+    current_subtask_order: int | None = None
+    completed_subtask_ids: list[str] = Field(default_factory=list)
+    review_iterations: int = 0
+    pr_review_iterations: int = 0
+    escalation_reason: EscalationReason | None = None
+    escalation_detail: str = ""
+    escalated_at: datetime | None = None
+    resumed_at: datetime | None = None
+    state_before_escalation: TaskExecutionState | None = None
+    usage: Usage = Field(default_factory=Usage)
+    error: str | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class ReviewCycle(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("rev"))
+    task_execution_id: str
+    iteration: int
+    kind: ReviewKind = ReviewKind.LOCAL
+    reviewer_run_id: str | None = None
+    verdict: ReviewVerdict = ReviewVerdict.ERROR
+    summary: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class Finding(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("find"))
+    review_cycle_id: str
+    severity: FindingSeverity = FindingSeverity.BLOCKING
+    source: FindingSource = FindingSource.AI_REVIEW
+    file: str = ""
+    line: int | None = None
+    message: str = ""
+    resolved: bool = False
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class QuotaObservation(BaseModel):
     id: str = Field(default_factory=lambda: new_id("quota"))
     provider: str

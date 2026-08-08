@@ -152,6 +152,25 @@ class EventKind:
     GATE_RESULT = "gate.result"
     PUBLISHED = "run.published"
     PUBLISH_FAILED = "run.publish_failed"
+
+    # -- v0.2 Scrum orchestration (additive only) --
+    SPRINT_STARTED = "sprint.started"
+    SPRINT_STATE = "sprint.state_changed"
+    SPRINT_PROGRESS = "sprint.progress"
+    SPRINT_CLOSED = "sprint.closed"
+    TASK_DISCOVERED = "task.discovered"
+    TASK_EXEC_STATE = "task.state_changed"
+    TASK_DRIFT = "task.drift"            # the tracker changed the item under us
+    REVIEW_STARTED = "review.started"
+    REVIEW_COMPLETED = "review.completed"
+    FINDING_RECORDED = "finding.recorded"
+    PR_FEEDBACK = "pr.feedback"
+    PR_MERGED = "pr.merged"
+    # The Human Boundary. These two are what make the intervention rate
+    # (PLAN-v0.2 §1.5) computable from the event log alone — never remove them
+    # without providing another way to count interventions.
+    HUMAN_INTERVENTION_REQUIRED = "human.intervention.required"
+    HUMAN_INTERVENTION_RESOLVED = "human.intervention.resolved"
     DAEMON = "daemon"
     AGENT_PREFIX = "agent."  # agent.* passthrough, e.g. "agent.output"
 

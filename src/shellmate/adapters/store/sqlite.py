@@ -19,11 +19,19 @@ from shellmate.core.events import PlatformEvent
 from shellmate.core.models import (
     Budget,
     Checkpoint,
+    EscalationReason,
+    Finding,
     Project,
     QuotaObservation,
+    ReviewCycle,
     Run,
     RunState,
+    SprintBudget,
+    SprintExecution,
+    SprintExecutionState,
     Task,
+    TaskExecution,
+    TaskExecutionState,
     TaskState,
     Usage,
 )
@@ -278,6 +286,213 @@ class SqliteStore:
         return Checkpoint(id=row["id"], run_id=row["run_id"], ts=_parse_dt(row["ts"]),
                           git_ref=row["git_ref"], session_id=row["session_id"],
                           ledger=row["ledger"], reason=row["reason"])
+
+    # -- v0.2 scrum execution ----------------------------------------------
+    async def upsert_sprint_execution(self, sx: SprintExecution) -> None:
+        """Idempotent on (project, provider, external sprint) — starting a sprint
+        twice resumes the same session rather than forking a second one."""
+        sx.updated_at = datetime.now().astimezone()
+        await self.db.execute(
+            "INSERT INTO sprint_executions(id, project_id, provider, external_sprint_id,"
+            " sprint_name, sprint_goal, state, mode, max_concurrent_tasks, budget, usage,"
+            " started_at, closed_at, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(project_id, provider, external_sprint_id) DO UPDATE SET"
+            " sprint_name=excluded.sprint_name, sprint_goal=excluded.sprint_goal,"
+            " state=excluded.state, mode=excluded.mode,"
+            " max_concurrent_tasks=excluded.max_concurrent_tasks,"
+            " budget=excluded.budget, usage=excluded.usage,"
+            " started_at=excluded.started_at, closed_at=excluded.closed_at,"
+            " updated_at=excluded.updated_at",
+            (sx.id, sx.project_id, sx.provider, sx.external_sprint_id, sx.sprint_name,
+             sx.sprint_goal, sx.state.value, sx.mode.value, sx.max_concurrent_tasks,
+             sx.budget.model_dump_json(), sx.usage.model_dump_json(),
+             _dt(sx.started_at) if sx.started_at else None,
+             _dt(sx.closed_at) if sx.closed_at else None,
+             _dt(sx.created_at), _dt(sx.updated_at)))
+        await self.db.commit()
+
+    async def get_sprint_execution(self, sx_id: str) -> SprintExecution | None:
+        cur = await self.db.execute("SELECT * FROM sprint_executions WHERE id = ?", (sx_id,))
+        row = await cur.fetchone()
+        return self._sprint_execution(row) if row else None
+
+    async def find_sprint_execution(self, project_id: str, provider: str,
+                                    external_sprint_id: str) -> SprintExecution | None:
+        cur = await self.db.execute(
+            "SELECT * FROM sprint_executions WHERE project_id=? AND provider=?"
+            " AND external_sprint_id=?", (project_id, provider, external_sprint_id))
+        row = await cur.fetchone()
+        return self._sprint_execution(row) if row else None
+
+    async def list_sprint_executions(
+            self, states: list[SprintExecutionState] | None = None) -> list[SprintExecution]:
+        if states:
+            marks = ",".join("?" * len(states))
+            cur = await self.db.execute(
+                f"SELECT * FROM sprint_executions WHERE state IN ({marks})"
+                " ORDER BY created_at", [s.value for s in states])
+        else:
+            cur = await self.db.execute(
+                "SELECT * FROM sprint_executions ORDER BY created_at")
+        return [self._sprint_execution(r) for r in await cur.fetchall()]
+
+    @staticmethod
+    def _sprint_execution(row: Any) -> SprintExecution:
+        return SprintExecution(
+            id=row["id"], project_id=row["project_id"], provider=row["provider"],
+            external_sprint_id=row["external_sprint_id"], sprint_name=row["sprint_name"],
+            sprint_goal=row["sprint_goal"], state=SprintExecutionState(row["state"]),
+            mode=row["mode"], max_concurrent_tasks=row["max_concurrent_tasks"],
+            budget=SprintBudget.model_validate_json(row["budget"]),
+            usage=Usage.model_validate_json(row["usage"]),
+            started_at=_parse_dt(row["started_at"]), closed_at=_parse_dt(row["closed_at"]),
+            created_at=_parse_dt(row["created_at"]), updated_at=_parse_dt(row["updated_at"]))
+
+    async def upsert_task_execution(self, tx: TaskExecution) -> None:
+        """Idempotent on (sprint execution, external task) — the orchestrator calls
+        this every tick for every task it sees."""
+        tx.updated_at = datetime.now().astimezone()
+        await self.db.execute(
+            "INSERT INTO task_executions(id, sprint_execution_id, project_id, provider,"
+            " external_task_id, external_url, title, priority, state, branch,"
+            " worktree_path, published_branch, pr_url, current_subtask_order,"
+            " completed_subtask_ids, review_iterations, pr_review_iterations,"
+            " escalation_reason, escalation_detail, escalated_at, resumed_at,"
+            " state_before_escalation, usage, error, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+            " ?, ?, ?, ?)"
+            " ON CONFLICT(sprint_execution_id, external_task_id) DO UPDATE SET"
+            " external_url=excluded.external_url, title=excluded.title,"
+            " priority=excluded.priority, state=excluded.state, branch=excluded.branch,"
+            " worktree_path=excluded.worktree_path,"
+            " published_branch=excluded.published_branch, pr_url=excluded.pr_url,"
+            " current_subtask_order=excluded.current_subtask_order,"
+            " completed_subtask_ids=excluded.completed_subtask_ids,"
+            " review_iterations=excluded.review_iterations,"
+            " pr_review_iterations=excluded.pr_review_iterations,"
+            " escalation_reason=excluded.escalation_reason,"
+            " escalation_detail=excluded.escalation_detail,"
+            " escalated_at=excluded.escalated_at, resumed_at=excluded.resumed_at,"
+            " state_before_escalation=excluded.state_before_escalation,"
+            " usage=excluded.usage, error=excluded.error, updated_at=excluded.updated_at",
+            (tx.id, tx.sprint_execution_id, tx.project_id, tx.provider,
+             tx.external_task_id, tx.external_url, tx.title, tx.priority, tx.state.value,
+             tx.branch, tx.worktree_path, tx.published_branch, tx.pr_url,
+             tx.current_subtask_order, json.dumps(tx.completed_subtask_ids),
+             tx.review_iterations, tx.pr_review_iterations,
+             tx.escalation_reason.value if tx.escalation_reason else None,
+             tx.escalation_detail,
+             _dt(tx.escalated_at) if tx.escalated_at else None,
+             _dt(tx.resumed_at) if tx.resumed_at else None,
+             tx.state_before_escalation.value if tx.state_before_escalation else None,
+             tx.usage.model_dump_json(), tx.error,
+             _dt(tx.created_at), _dt(tx.updated_at)))
+        await self.db.commit()
+
+    async def get_task_execution(self, tx_id: str) -> TaskExecution | None:
+        cur = await self.db.execute("SELECT * FROM task_executions WHERE id = ?", (tx_id,))
+        row = await cur.fetchone()
+        return self._task_execution(row) if row else None
+
+    async def find_task_execution(self, sprint_execution_id: str,
+                                  external_task_id: str) -> TaskExecution | None:
+        cur = await self.db.execute(
+            "SELECT * FROM task_executions WHERE sprint_execution_id=?"
+            " AND external_task_id=?", (sprint_execution_id, external_task_id))
+        row = await cur.fetchone()
+        return self._task_execution(row) if row else None
+
+    async def list_task_executions(self, sprint_execution_id: str | None = None,
+                                   states: list[TaskExecutionState] | None = None
+                                   ) -> list[TaskExecution]:
+        query, params = "SELECT * FROM task_executions", []
+        clauses = []
+        if sprint_execution_id:
+            clauses.append("sprint_execution_id = ?")
+            params.append(sprint_execution_id)
+        if states:
+            clauses.append(f"state IN ({','.join('?' * len(states))})")
+            params.extend(s.value for s in states)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY priority, created_at"
+        cur = await self.db.execute(query, params)
+        return [self._task_execution(r) for r in await cur.fetchall()]
+
+    @staticmethod
+    def _task_execution(row: Any) -> TaskExecution:
+        reason = row["escalation_reason"]
+        before = row["state_before_escalation"]
+        return TaskExecution(
+            id=row["id"], sprint_execution_id=row["sprint_execution_id"],
+            project_id=row["project_id"], provider=row["provider"],
+            external_task_id=row["external_task_id"], external_url=row["external_url"],
+            title=row["title"], priority=row["priority"],
+            state=TaskExecutionState(row["state"]), branch=row["branch"],
+            worktree_path=row["worktree_path"], published_branch=row["published_branch"],
+            pr_url=row["pr_url"], current_subtask_order=row["current_subtask_order"],
+            completed_subtask_ids=json.loads(row["completed_subtask_ids"]),
+            review_iterations=row["review_iterations"],
+            pr_review_iterations=row["pr_review_iterations"],
+            escalation_reason=EscalationReason(reason) if reason else None,
+            escalation_detail=row["escalation_detail"],
+            escalated_at=_parse_dt(row["escalated_at"]),
+            resumed_at=_parse_dt(row["resumed_at"]),
+            state_before_escalation=TaskExecutionState(before) if before else None,
+            usage=Usage.model_validate_json(row["usage"]), error=row["error"],
+            created_at=_parse_dt(row["created_at"]),
+            updated_at=_parse_dt(row["updated_at"]))
+
+    async def add_review_cycle(self, cycle: ReviewCycle) -> None:
+        await self.db.execute(
+            "INSERT INTO review_cycles(id, task_execution_id, iteration, kind,"
+            " reviewer_run_id, verdict, summary, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (cycle.id, cycle.task_execution_id, cycle.iteration, cycle.kind.value,
+             cycle.reviewer_run_id, cycle.verdict.value, cycle.summary,
+             _dt(cycle.created_at)))
+        await self.db.commit()
+
+    async def list_review_cycles(self, task_execution_id: str) -> list[ReviewCycle]:
+        cur = await self.db.execute(
+            "SELECT * FROM review_cycles WHERE task_execution_id = ?"
+            " ORDER BY iteration, created_at", (task_execution_id,))
+        return [ReviewCycle(id=r["id"], task_execution_id=r["task_execution_id"],
+                            iteration=r["iteration"], kind=r["kind"],
+                            reviewer_run_id=r["reviewer_run_id"], verdict=r["verdict"],
+                            summary=r["summary"], created_at=_parse_dt(r["created_at"]))
+                for r in await cur.fetchall()]
+
+    async def add_findings(self, findings: list[Finding]) -> None:
+        if not findings:
+            return
+        await self.db.executemany(
+            "INSERT INTO findings(id, review_cycle_id, severity, source, file, line,"
+            " message, resolved, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(f.id, f.review_cycle_id, f.severity.value, f.source.value, f.file, f.line,
+              f.message, int(f.resolved), _dt(f.created_at)) for f in findings])
+        await self.db.commit()
+
+    async def list_findings(self, review_cycle_id: str | None = None,
+                            task_execution_id: str | None = None) -> list[Finding]:
+        if review_cycle_id:
+            cur = await self.db.execute(
+                "SELECT * FROM findings WHERE review_cycle_id = ? ORDER BY created_at",
+                (review_cycle_id,))
+        elif task_execution_id:
+            cur = await self.db.execute(
+                "SELECT f.* FROM findings f JOIN review_cycles c"
+                " ON f.review_cycle_id = c.id WHERE c.task_execution_id = ?"
+                " ORDER BY f.created_at", (task_execution_id,))
+        else:
+            cur = await self.db.execute("SELECT * FROM findings ORDER BY created_at")
+        return [Finding(id=r["id"], review_cycle_id=r["review_cycle_id"],
+                        severity=r["severity"], source=r["source"], file=r["file"],
+                        line=r["line"], message=r["message"],
+                        resolved=bool(r["resolved"]),
+                        created_at=_parse_dt(r["created_at"]))
+                for r in await cur.fetchall()]
 
     # -- quota -------------------------------------------------------------
     async def add_quota_observation(self, obs: QuotaObservation) -> None:

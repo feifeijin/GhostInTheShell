@@ -6,18 +6,17 @@
 
 ## 📍 Where we are right now
 
-> **v0.1 + v0.1.5 shipped and working. v0.2 (Scrum Orchestration) is planned but not started.**
-> Last verified: 122 tests green, ruff clean · Last commit: `d65f194`
+> **v0.2 in progress — Phase A done (1 / 11).** ScrumProvider port, execution store and
+> the Task/Sprint FSMs are in. ShellMate owns no Scrum entities, enforced by a test.
+> Last verified: **157 tests green** (10 consecutive clean runs), ruff clean
 
 ## ▶️ Next action
 
-> **Run the live publish test**, the only untested path in shipped code:
-> ```bash
-> cd /Users/ws/Documents/DotCore/GhostInTheShell
-> gh auth login            # if needed
-> bash scripts/test-v02.sh publish
-> ```
-> Then either start **Phase A** of PLAN-v0.2.md, or close out the open items below.
+> **Phase B — move branch/worktree ownership from Run to TaskExecution.** The highest-risk
+> refactor in v0.2: one Task = one branch = one PR across many Runs.
+>
+> Still outstanding for you, whenever convenient: `bash scripts/test-v02.sh publish`
+> (the live push+PR path has still never run for real).
 
 ---
 
@@ -34,11 +33,11 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | 3 | Real-world proof (ResumeSpyWeb) | ✅ | 2026-08-01 | run `b4f796c554`: 8 files, 403 insertions, merged |
 | 4 | v0.2 roadmap (Scrum, Human Boundary) | ✅ | 2026-08-02 | [PLAN-v0.2.md](PLAN-v0.2.md) |
 
-### v0.2 — Scrum Orchestration · 0 / 11 phases
+### v0.2 — Scrum Orchestration · 1 / 11 phases
 
 | Phase | What | Status | Date | Commit | Notes |
 |---|---|---|---|---|---|
-| A | Provider port, execution store, FSMs | ⬜ | | | Redesigned: no ShellMate-owned Scrum entities |
+| A | Provider port, execution store, FSMs | ✅ | 2026-08-08 | `2c0efe4` | +35 tests. FileScrumProvider reads the human's YAML, never writes |
 | B | Task-owned branch & worktree | ⬜ | | | **Highest technical risk** — refactors v0.1 |
 | C | Roles + Developer agent | ⬜ | | | |
 | D | Reviewer agent + bounded review loop | ⬜ | | | |
@@ -61,7 +60,7 @@ Things that are genuinely unfinished. Tick or delete as they're dealt with.
 | 1 | ⬜ Live publish test never run to completion | Push + PR has only been proven against a fake provider | Feifei |
 | 2 | ⬜ Delete leftover branch `shellmate/run_291af9eef3` in ResumeSpyWeb | Empty branch from the failed auth run | Feifei |
 | 3 | ⬜ Delete throwaway repo `feifeijin/shellmate-publish-test` | After inspecting its PR | Feifei |
-| 4 | ⬜ Unreproduced flaky test (1 failure in ~12 runs, name never captured) | Unknown flake in the suite; send me the `FAILED` line if it reappears | Claude |
+| 4 | ✅ ~~Flaky test~~ — **found and fixed 2026-08-08** | Was `test_e2e_quota_cycle_through_the_daemon`. Root cause was a real ordering bug: the supervisor marked the *task* COMPLETED before the *run*, so a crash in that window would persist a completed task pointing at an unfinished run. Run now transitions first | Claude |
 | 5 | ⬜ `.git/*.lock` files in the repo may need `rm .git/*.lock` on macOS | Sandbox artefact from my side | Feifei |
 
 ## Deferred ideas (v0.3 candidates)
@@ -82,6 +81,8 @@ Newest first. One line per working session — what changed, and what it cost us
 
 | Date | What happened |
 |---|---|
+| 2026-08-08 | **Phase A done.** `ScrumProvider` port + frozen read models; `SprintExecution`/`TaskExecution`/`ReviewCycle`/`Finding`; Task + Sprint FSMs with both bounded review loops; migration `0003_execution.sql`; `FileScrumProvider`; Human-Boundary event kinds. 157 tests |
+| 2026-08-08 | **Long-standing flake solved** — and it was a real bug: task marked complete before its run. Fixed the ordering in all four completion/failure paths; 10 consecutive clean suites |
 | 2026-08-02 | Roadmap revised: Human Boundary + Solo/Team modes; ShellMate is **never** the Scrum system of record (ScrumProvider port replaces owned entities); Azure DevOps added as Phase K validation |
 | 2026-08-02 | v0.2 roadmap written (Scrum orchestration, 11 phases) |
 | 2026-08-01 | v0.1.5 shipped: publish flow (push + PR from the ledger) and REST `/v1` + WebSocket. 122 tests |

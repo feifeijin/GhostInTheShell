@@ -319,8 +319,10 @@ class RunSupervisor:
                 await self._to(run, S.PUBLISHING, note="gates passed; publishing")
             else:
                 summary = await self._safe_diff(run)
-                await self._set_task_state(task, TaskState.COMPLETED)
+                # Run first, then the task rollup: a crash between the two must never
+                # leave a COMPLETED task pointing at an unfinished run.
                 await self._to(run, S.COMPLETED, note=result.feedback[:100])
+                await self._set_task_state(task, TaskState.COMPLETED)
                 await self.d.notifier.run_completed(run, task, summary)
         elif gates_may_retry(run):
             run.gate_retries += 1
@@ -330,8 +332,8 @@ class RunSupervisor:
         else:
             run.error = f"gates failed after {run.gate_retries} feedback rounds"
             await self.d.checkpointer.checkpoint(run, "gates-exhausted")
-            await self._set_task_state(task, TaskState.FAILED)
             await self._to(run, S.FAILED, note=run.error)
+            await self._set_task_state(task, TaskState.FAILED)
             await self.d.notifier.run_failed(run, task,
                                              run.error + "\n" + result.feedback[:400])
 
@@ -354,8 +356,8 @@ class RunSupervisor:
                 run.error = (f"publish failed ({exc.error_class}): {exc}"
                              f"\n→ the work is committed on local branch {run.branch}; "
                              f"push it yourself or fix the cause and re-run")[:500]
-                await self._set_task_state(task, TaskState.FAILED)
                 await self._to(run, S.FAILED, note=f"publish {exc.error_class}")
+                await self._set_task_state(task, TaskState.FAILED)
                 await self.d.notifier.run_failed(run, task, run.error)
             else:
                 log.warning("publish attempt %d failed for %s (%s); retrying",
@@ -365,8 +367,8 @@ class RunSupervisor:
             return
 
         summary = await self._safe_diff(run)
-        await self._set_task_state(task, TaskState.COMPLETED)
         await self._to(run, S.COMPLETED, note=f"published: {result.detail}")
+        await self._set_task_state(task, TaskState.COMPLETED)
         await self.d.notifier.run_published(run, task, summary, result.pr_url)
 
     # -- session mechanics -------------------------------------------------
