@@ -6,15 +6,17 @@
 
 ## 📍 Where we are right now
 
-> **v0.2 in progress — Phases A–D done (4 / 11).** Provider port + execution store;
-> Task-owned branches; agent roles; review verdicts that fail closed.
-> Last verified: **202 tests green**, ruff clean
+> **v0.2 in progress — Phases A–E done (5 / 11).** Provider port + execution store;
+> Task-owned branches; agent roles; review verdicts that fail closed; the PR loop
+> and the merge gate.
+> Last verified: **245 tests green**, ruff clean
 
 ## ▶️ Next action
 
-> **Phase E — VcsProvider widening and the PR feedback loop**: `pr_reviews` and
-> `merge`, PR comments and CI failures become Findings, `merge_policy` defaulting
-> to manual.
+> **Phase F — Sprint Orchestrator**: reconcile ShellMate's execution state against
+> the tracker's task list each tick — dispatch by priority within a concurrency
+> cap, handle drift (a task deleted or reprioritized mid-flight), adopt in-flight
+> work after a restart.
 >
 > Still outstanding for you, whenever convenient: `bash scripts/test-v02.sh publish`
 > (the live push+PR path has still never run for real).
@@ -34,7 +36,7 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | 3 | Real-world proof (ResumeSpyWeb) | ✅ | 2026-08-01 | run `b4f796c554`: 8 files, 403 insertions, merged |
 | 4 | v0.2 roadmap (Scrum, Human Boundary) | ✅ | 2026-08-02 | [PLAN-v0.2.md](PLAN-v0.2.md) |
 
-### v0.2 — Scrum Orchestration · 4 / 11 phases
+### v0.2 — Scrum Orchestration · 5 / 11 phases
 
 | Phase | What | Status | Date | Commit | Notes |
 |---|---|---|---|---|---|
@@ -42,7 +44,7 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | B | Task-owned branch & worktree | ✅ | 2026-08-08 | `9a1c33f` | +13 tests. `ensure_worktree` idempotent; branch `agent/<sprint>/<task>`; one active Run per Task |
 | C | Roles + Developer agent | ✅ | 2026-08-08 | `c7d2e91` | +16 tests. Roles are prompts+policy, not adapters; implicit single subtask |
 | D | Reviewer agent + bounded review loop | ✅ | 2026-08-08 | `4b8ee13` | +16 tests. Verdicts fail closed; unknown severity = blocking; stale verdict cleared |
-| E | VcsProvider + PR feedback loop | ⬜ | | | Extends existing GitHub adapter |
+| E | VcsProvider + PR feedback loop | ✅ | 2026-08-08 | `f3a91c4` | +32 tests. Merge is manual by default, refused in Team Mode, refused when no CI and no gates ran |
 | F | Sprint Orchestrator | ⬜ | | | |
 | G | Human Boundary surfaces | ⬜ | | | Escalation, Solo/Team modes |
 | H | Sprint artifacts (Demo + Retro) | ⬜ | | | |
@@ -82,6 +84,7 @@ Newest first. One line per working session — what changed, and what it cost us
 
 | Date | What happened |
 |---|---|
+| 2026-08-08 | **Phase E done.** `pr_state`/`pr_reviews`/`merge` on the GitHub adapter — GraphQL for review threads because only it carries `isResolved`, with a REST fallback, since silently reporting "no feedback" would let us merge over an objection. `feedback.py` splits PR comments into *agent fixes* vs *human handles* with deliberately readable keyword rules — predictability matters more than nuance at a trust boundary. `pr_loop.decide()` is a pure function so the whole merge policy is one auditable file; escalation outranks fixable work, and auto-merge refuses when a repo has no CI at all ("green" with nothing to be green about). 245 tests |
 | 2026-08-08 | **Phase D done.** `review.py`: verdict parsing that fails closed (empty/malformed/unknown verdict → ERROR, never approval), blocking-vs-advisory split so nits can't stall the loop, "changes requested with no findings" rejected as unactionable, unknown severity defaults to blocking, stale verdict cleared before each pass. MockAgent gained a `review` step. 202 tests |
 | 2026-08-08 | **Phase C done.** `roles.py` (Developer/Reviewer = prompt + policy, same adapter); reviewer prompt deliberately excludes the developer's ledger to reduce rubber-stamping; `subtasks.py` sequences the human's `order`, skips subtasks the tracker already marked done, and treats a subtask-less Task as one implicit unit. 186 tests |
 | 2026-08-08 | **Phase B done.** Worktree ownership moved Run → TaskExecution: `ensure_worktree` is idempotent so developer/reviewer/fix runs share one branch; branch named from the tracker (`agent/<sprint>/<task-id>-<slug>`); one-active-Run-per-Task guard; a worktree moved off its branch fails loudly rather than silently switching. v0.1 path unchanged. 170 tests |

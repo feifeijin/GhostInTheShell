@@ -115,6 +115,51 @@ class Channel(Protocol):
 
 
 @dataclass
+class ReviewComment:
+    """An unresolved comment on a pull request, from a human or a bot."""
+
+    id: str
+    author: str
+    body: str
+    file: str = ""
+    line: int | None = None
+    is_bot: bool = False
+    resolved: bool = False
+    url: str = ""
+
+
+@dataclass
+class PrState:
+    """Everything the Task coordinator needs to decide what happens next."""
+
+    exists: bool = False
+    url: str = ""
+    state: str = "unknown"          # open | merged | closed | unknown
+    mergeable: bool | None = None
+    checks_total: int = 0
+    checks_pending: int = 0
+    checks_failing: list[str] = field(default_factory=list)
+    approvals: int = 0
+    changes_requested: bool = False
+    detail: str = ""
+
+    @property
+    def ci_green(self) -> bool:
+        return not self.checks_failing and self.checks_pending == 0
+
+    @property
+    def ci_red(self) -> bool:
+        return bool(self.checks_failing)
+
+
+@dataclass
+class MergeResult:
+    merged: bool
+    detail: str = ""
+    sha: str = ""
+
+
+@dataclass
 class PublishResult:
     """Outcome of pushing a branch and opening/updating its pull request."""
 
@@ -158,7 +203,21 @@ class VcsProvider(Protocol):
         ...
 
     async def pr_status(self, repo_path: str, head: str) -> dict[str, Any]:
-        """CI/check state for the branch's PR. Used by the v0.3 feedback loop."""
+        """Raw CI/check state for the branch's PR (v0.1.5 shape, kept for callers)."""
+        ...
+
+    async def pr_state(self, repo_path: str, head: str) -> PrState:
+        """Normalized PR state: checks, approvals, mergeability."""
+        ...
+
+    async def pr_reviews(self, repo_path: str, head: str) -> list[ReviewComment]:
+        """Unresolved review comments. The input to the PR feedback loop — this is
+        how a human's request reaches the agent."""
+        ...
+
+    async def merge(self, repo_path: str, head: str,
+                    method: str = "squash") -> MergeResult:
+        """Merge the PR. Opt-in, never the default, never in Team Mode."""
         ...
 
 

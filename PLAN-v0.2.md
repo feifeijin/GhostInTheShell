@@ -478,41 +478,41 @@ Each phase: small tasks, tests at the boundary, one commit. Phases B and D carry
 technical risk; Phase K carries the reality risk.
 
 ### Phase A — Provider port, execution store, FSMs *(redesigned)*
-- [ ] A1 `core/ports.py`: `ScrumProvider` protocol + `SprintRef`/`TaskRef`/`SubtaskRef` value objects
-- [ ] A2 `core/models.py`: `SprintExecution`, `TaskExecution`, `ReviewCycle`, `Finding`, `AgentRole`, escalation reasons; extend `Run`
-- [ ] A3 `core/fsm.py`: task-execution and sprint-execution transition tables and guards
-- [ ] A4 Migration `0003_execution.sql` — execution records keyed by `(provider, external_id)`; unique constraint prevents duplicate executions
-- [ ] A5 `adapters/scrum/file.py`: read `.shellmate/sprint.yaml`; validation errors are actionable; **write path does not exist**
-- [ ] A6 Event taxonomy: `sprint.*`, `task.*`, `review.*`, `pr.*`, `human.intervention.*` (additive only)
-- [ ] **Tests:** every legal/illegal task and sprint transition; execution records round-trip; implicit-single-Subtask normalisation; provider contract suite (file provider); a test asserting **no code path writes Scrum entities**; migration idempotency on a populated v0.1.5 database
+- [x] A1 `core/ports.py`: `ScrumProvider` protocol + `SprintRef`/`TaskRef`/`SubtaskRef` value objects
+- [x] A2 `core/models.py`: `SprintExecution`, `TaskExecution`, `ReviewCycle`, `Finding`, `AgentRole`, escalation reasons; extend `Run`
+- [x] A3 `core/fsm.py`: task-execution and sprint-execution transition tables and guards
+- [x] A4 Migration `0003_execution.sql` — execution records keyed by `(provider, external_id)`; unique constraint prevents duplicate executions
+- [x] A5 `adapters/scrum/file.py`: read `.shellmate/sprint.yaml`; validation errors are actionable; **write path does not exist**
+- [x] A6 Event taxonomy: `sprint.*`, `task.*`, `review.*`, `pr.*`, `human.intervention.*` (additive only)
+- [x] **Tests:** every legal/illegal task and sprint transition; execution records round-trip; implicit-single-Subtask normalisation; provider contract suite (file provider); a test asserting **no code path writes Scrum entities**; migration idempotency on a populated v0.1.5 database
 
 ### Phase B — Task-owned branch and worktree *(unchanged, highest technical risk)*
-- [ ] B1 Move worktree/branch creation from Supervisor(Run) to TaskExecution lifecycle
-- [ ] B2 Multiple sequential Runs share one Task worktree; adoption still works
-- [ ] B3 Branch naming from the external task: `agent/<sprint>/<task-id>-<slug>`
-- [ ] B4 Concurrency guard: one active Run per TaskExecution, N Tasks in parallel
-- [ ] **Tests:** three Runs on one Task produce one branch; two Tasks never share a worktree; kill mid-Task and adopt; the v0.1 single-task path still passes unchanged
+- [x] B1 Move worktree/branch creation from Supervisor(Run) to TaskExecution lifecycle
+- [x] B2 Multiple sequential Runs share one Task worktree; adoption still works
+- [x] B3 Branch naming from the external task: `agent/<sprint>/<task-id>-<slug>`
+- [x] B4 Concurrency guard: one active Run per TaskExecution, N Tasks in parallel
+- [x] **Tests:** three Runs on one Task produce one branch; two Tasks never share a worktree; kill mid-Task and adopt; the v0.1 single-task path still passes unchanged
 
 ### Phase C — Roles and the Developer agent *(unchanged)*
-- [ ] C1 `services/roles.py`: role → system prompt, permission mode, output contract
-- [ ] C2 Developer role executes one ordered Subtask at a time; ledger per TaskExecution
-- [ ] C3 Task FSM advances through Subtasks in provider-defined `order`
-- [ ] **Tests:** subtask order respected under shuffled provider responses; a Task with no Subtasks behaves exactly as v0.1; developer prompt carries acceptance criteria
+- [x] C1 `services/roles.py`: role → system prompt, permission mode, output contract
+- [x] C2 Developer role executes one ordered Subtask at a time; ledger per TaskExecution
+- [x] C3 Task FSM advances through Subtasks in provider-defined `order`
+- [x] **Tests:** subtask order respected under shuffled provider responses; a Task with no Subtasks behaves exactly as v0.1; developer prompt carries acceptance criteria
 
 ### Phase D — Reviewer agent and bounded local review loop *(unchanged)*
-- [ ] D1 Reviewer role: fresh session, diff + goal + criteria, read-mostly permissions
-- [ ] D2 `.shellmate/REVIEW.json` contract; `services/review.py` parser; malformed → `error`, never approval
-- [ ] D3 Blocking vs advisory; only blocking triggers `REWORK`
-- [ ] D4 Iteration bounds → `NEEDS_HUMAN(review_iterations_exhausted)` + notification
-- [ ] D5 `MockAgent` review scenarios (approve / request changes / malformed / crash)
-- [ ] **Tests:** approve first time; two rework rounds then approve; exhaustion escalates and does not loop; malformed never approves; advisory-only costs no iteration
+- [x] D1 Reviewer role: fresh session, diff + goal + criteria, read-mostly permissions
+- [x] D2 `.shellmate/REVIEW.json` contract; `services/review.py` parser; malformed → `error`, never approval
+- [x] D3 Blocking vs advisory; only blocking triggers `REWORK`
+- [x] D4 Iteration bounds → `NEEDS_HUMAN(review_iterations_exhausted)` + notification
+- [x] D5 `MockAgent` review scenarios (approve / request changes / malformed / crash)
+- [x] **Tests:** approve first time; two rework rounds then approve; exhaustion escalates and does not loop; malformed never approves; advisory-only costs no iteration
 
 ### Phase E — VcsProvider generalization and the PR loop *(unchanged)*
-- [ ] E1 Widen the port: `pr_reviews`, `merge`, richer `pr_status`
-- [ ] E2 GitHub adapter implements them; provider contract test suite
-- [ ] E3 Ingest PR comments and CI failures as `Finding`s → `PR_REWORK`
-- [ ] E4 `merge_policy`; default `manual` → `AWAITING_MERGE`
-- [ ] **Tests:** fake provider drives request-changes → fix → push → approve; CI-red becomes findings; auto-merge refuses on red CI or unresolved blocking findings; idempotent re-push updates one PR
+- [x] E1 Widen the port: `pr_reviews`, `merge`, richer `pr_status`
+- [x] E2 GitHub adapter implements them; provider contract test suite
+- [x] E3 Ingest PR comments and CI failures as `Finding`s → `PR_REWORK`
+- [x] E4 `merge_policy`; default `manual` → `AWAITING_MERGE`
+- [x] **Tests:** fake provider drives request-changes → fix → push → approve; CI-red becomes findings; auto-merge refuses on red CI or unresolved blocking findings; idempotent re-push updates one PR
 
 ### Phase F — Sprint Orchestrator *(modified: reads provider state)*
 - [ ] F1 `services/orchestrator.py` reconciliation tick over `ScrumProvider`

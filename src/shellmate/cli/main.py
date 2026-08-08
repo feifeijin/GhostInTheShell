@@ -14,7 +14,7 @@ import typer
 from shellmate import __version__
 from shellmate.adapters.store.sqlite import SqliteStore
 from shellmate.core import fsm
-from shellmate.core.models import Project, Task
+from shellmate.core.models import MergePolicy, Project, Task
 from shellmate.core.ports import InboundCommand
 from shellmate.services.bus import EventBus
 from shellmate.services.commands import CommandHandler
@@ -112,9 +112,20 @@ def project_add(
                                  help="Push the run's branch and open a PR when gates pass"),
     remote: str = typer.Option("origin", help="Remote to push to"),
     base: str | None = typer.Option(None, help="PR base branch (default: repo default)"),
+    merge_policy: str = typer.Option(
+        "manual", help="manual | auto_when_green — auto is solo-mode only and still "
+                       "requires green CI, no conflicts and no unresolved feedback"),
+    merge_method: str = typer.Option("squash", help="squash | merge | rebase"),
 ) -> None:
     """Register a project (must be a git repo with at least one commit)."""
     resolved = str(Path(path).expanduser().resolve())
+    try:
+        policy = MergePolicy(merge_policy)
+    except ValueError as exc:
+        raise typer.BadParameter(
+            f"merge_policy must be one of {[m.value for m in MergePolicy]}") from exc
+    if merge_method not in {"squash", "merge", "rebase"}:
+        raise typer.BadParameter("merge_method must be squash, merge or rebase")
 
     async def go() -> str:
         cfg = _cfg()
@@ -126,10 +137,13 @@ def project_add(
         try:
             project = Project(name=name or Path(resolved).name, path=resolved,
                               default_agent=agent, gates=list(gate),
-                              publish=publish, remote=remote, base_branch=base)
+                              publish=publish, remote=remote, base_branch=base,
+                              merge_policy=policy, merge_method=merge_method)
             await store.upsert_project(project)
             extra = (f"; publishes to {remote}" + (f" (base {base})" if base else "")
                      if publish else "; publishing off")
+            if policy is MergePolicy.AUTO_WHEN_GREEN:
+                extra += f"; auto-merge ({merge_method}) when green, solo mode only"
             return f"project '{project.name}' registered ({project.id}){extra}"
         finally:
             await store.close()

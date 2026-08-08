@@ -61,6 +61,28 @@ def test_full_cli_flow_submit_and_inspect(cli_env):
     assert "no runs" in r.output
 
 
+def test_merge_policy_defaults_to_manual_and_is_opt_in(cli_env):
+    """Registering a project must never silently grant merge authority."""
+    conf, repo = cli_env
+    r = runner.invoke(app, ["-c", conf, "project", "add", repo, "--agent", "mock"])
+    assert r.exit_code == 0 and "auto-merge" not in r.output
+
+    r = runner.invoke(app, ["-c", conf, "project", "add", repo, "--agent", "mock",
+                            "--merge-policy", "auto_when_green"])
+    assert r.exit_code == 0 and "auto-merge (squash) when green" in r.output
+    assert "solo mode only" in r.output
+
+
+def test_an_unknown_merge_policy_is_refused_rather_than_defaulted(cli_env):
+    conf, repo = cli_env
+    r = runner.invoke(app, ["-c", conf, "project", "add", repo,
+                            "--merge-policy", "always"])
+    assert r.exit_code != 0
+    r = runner.invoke(app, ["-c", conf, "project", "add", repo,
+                            "--merge-method", "octopus"])
+    assert r.exit_code != 0
+
+
 def test_project_add_rejects_non_repo(cli_env, tmp_path):
     conf, _ = cli_env
     bare = tmp_path / "notrepo"

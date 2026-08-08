@@ -96,14 +96,17 @@ class SqliteStore:
     async def upsert_project(self, project: Project) -> None:
         await self.db.execute(
             "INSERT INTO projects(id, name, path, default_agent, gates, publish, remote,"
-            " base_branch, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " base_branch, merge_policy, merge_method, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(name) DO UPDATE SET path=excluded.path,"
             " default_agent=excluded.default_agent, gates=excluded.gates,"
             " publish=excluded.publish, remote=excluded.remote,"
-            " base_branch=excluded.base_branch",
+            " base_branch=excluded.base_branch, merge_policy=excluded.merge_policy,"
+            " merge_method=excluded.merge_method",
             (project.id, project.name, project.path, project.default_agent,
              json.dumps(project.gates), int(project.publish), project.remote,
-             project.base_branch, _dt(project.created_at)))
+             project.base_branch, project.merge_policy.value, project.merge_method,
+             _dt(project.created_at)))
         await self.db.commit()
 
     async def get_project(self, ref: str) -> Project | None:
@@ -122,6 +125,7 @@ class SqliteStore:
                        default_agent=row["default_agent"], gates=json.loads(row["gates"]),
                        publish=bool(row["publish"]), remote=row["remote"],
                        base_branch=row["base_branch"],
+                       merge_policy=row["merge_policy"], merge_method=row["merge_method"],
                        created_at=_parse_dt(row["created_at"]))
 
     # -- tasks -------------------------------------------------------------

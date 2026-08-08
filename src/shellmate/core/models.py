@@ -85,6 +85,19 @@ class Budget(BaseModel):
         return None
 
 
+class MergePolicy(str, Enum):
+    """Who is allowed to press Merge (PLAN-v0.2 §5.3).
+
+    ``MANUAL`` is the default and stays the default. Merging is the one irreversible
+    act in the pipeline — everything else ShellMate does lives on a branch a human can
+    delete. Auto-merge is therefore opt-in per project, and refused outright in Team
+    Mode: a repository shared with colleagues has social rules no CI signal encodes.
+    """
+
+    MANUAL = "manual"                     # always stop at AWAITING_MERGE
+    AUTO_WHEN_GREEN = "auto_when_green"   # solo only: green CI, approved, no findings
+
+
 class Project(BaseModel):
     id: str = Field(default_factory=lambda: new_id("proj"))
     name: str
@@ -95,6 +108,8 @@ class Project(BaseModel):
     publish: bool = False
     remote: str = "origin"
     base_branch: str | None = None  # None -> the repo's current default branch
+    merge_policy: MergePolicy = MergePolicy.MANUAL
+    merge_method: str = "squash"
     created_at: datetime = Field(default_factory=utcnow)
 
 
