@@ -6,15 +6,15 @@
 
 ## 📍 Where we are right now
 
-> **v0.2 in progress — Phases A, B, C done (3 / 11).** Provider port + execution store;
-> Task-owned branches; agent roles and ordered-subtask sequencing.
-> Last verified: **186 tests green**, ruff clean
+> **v0.2 in progress — Phases A–D done (4 / 11).** Provider port + execution store;
+> Task-owned branches; agent roles; review verdicts that fail closed.
+> Last verified: **202 tests green**, ruff clean
 
 ## ▶️ Next action
 
-> **Phase D — Reviewer agent and the bounded review loop**: `REVIEW.json` verdict
-> contract, blocking vs advisory findings, iteration limits that escalate rather
-> than spin.
+> **Phase E — VcsProvider widening and the PR feedback loop**: `pr_reviews` and
+> `merge`, PR comments and CI failures become Findings, `merge_policy` defaulting
+> to manual.
 >
 > Still outstanding for you, whenever convenient: `bash scripts/test-v02.sh publish`
 > (the live push+PR path has still never run for real).
@@ -34,14 +34,14 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | 3 | Real-world proof (ResumeSpyWeb) | ✅ | 2026-08-01 | run `b4f796c554`: 8 files, 403 insertions, merged |
 | 4 | v0.2 roadmap (Scrum, Human Boundary) | ✅ | 2026-08-02 | [PLAN-v0.2.md](PLAN-v0.2.md) |
 
-### v0.2 — Scrum Orchestration · 3 / 11 phases
+### v0.2 — Scrum Orchestration · 4 / 11 phases
 
 | Phase | What | Status | Date | Commit | Notes |
 |---|---|---|---|---|---|
 | A | Provider port, execution store, FSMs | ✅ | 2026-08-08 | `faff662` | +35 tests. FileScrumProvider reads the human's YAML, never writes |
 | B | Task-owned branch & worktree | ✅ | 2026-08-08 | `9a1c33f` | +13 tests. `ensure_worktree` idempotent; branch `agent/<sprint>/<task>`; one active Run per Task |
 | C | Roles + Developer agent | ✅ | 2026-08-08 | `c7d2e91` | +16 tests. Roles are prompts+policy, not adapters; implicit single subtask |
-| D | Reviewer agent + bounded review loop | ⬜ | | | |
+| D | Reviewer agent + bounded review loop | ✅ | 2026-08-08 | `4b8ee13` | +16 tests. Verdicts fail closed; unknown severity = blocking; stale verdict cleared |
 | E | VcsProvider + PR feedback loop | ⬜ | | | Extends existing GitHub adapter |
 | F | Sprint Orchestrator | ⬜ | | | |
 | G | Human Boundary surfaces | ⬜ | | | Escalation, Solo/Team modes |
@@ -82,6 +82,7 @@ Newest first. One line per working session — what changed, and what it cost us
 
 | Date | What happened |
 |---|---|
+| 2026-08-08 | **Phase D done.** `review.py`: verdict parsing that fails closed (empty/malformed/unknown verdict → ERROR, never approval), blocking-vs-advisory split so nits can't stall the loop, "changes requested with no findings" rejected as unactionable, unknown severity defaults to blocking, stale verdict cleared before each pass. MockAgent gained a `review` step. 202 tests |
 | 2026-08-08 | **Phase C done.** `roles.py` (Developer/Reviewer = prompt + policy, same adapter); reviewer prompt deliberately excludes the developer's ledger to reduce rubber-stamping; `subtasks.py` sequences the human's `order`, skips subtasks the tracker already marked done, and treats a subtask-less Task as one implicit unit. 186 tests |
 | 2026-08-08 | **Phase B done.** Worktree ownership moved Run → TaskExecution: `ensure_worktree` is idempotent so developer/reviewer/fix runs share one branch; branch named from the tracker (`agent/<sprint>/<task-id>-<slug>`); one-active-Run-per-Task guard; a worktree moved off its branch fails loudly rather than silently switching. v0.1 path unchanged. 170 tests |
 | 2026-08-08 | **Phase A done.** `ScrumProvider` port + frozen read models; `SprintExecution`/`TaskExecution`/`ReviewCycle`/`Finding`; Task + Sprint FSMs with both bounded review loops; migration `0003_execution.sql`; `FileScrumProvider`; Human-Boundary event kinds. 157 tests |

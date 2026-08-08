@@ -82,6 +82,22 @@ class MockSession:
                 await asyncio.sleep(float(step["sleep"]))
             elif "output" in step:
                 yield AgentEvent.output(name, self._session_id, str(step["output"]))
+            elif "review" in step:
+                # Emulate a Reviewer agent writing its verdict file. `raw` lets a
+                # test inject malformed output to prove the loop fails closed.
+                spec = step["review"]
+                target = Path(self._ctx.workdir) / ".shellmate" / "REVIEW.json"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if "raw" in spec:
+                    target.write_text(str(spec["raw"]), encoding="utf-8")
+                else:
+                    target.write_text(json.dumps({
+                        "verdict": spec.get("verdict", "approved"),
+                        "summary": spec.get("summary", ""),
+                        "findings": spec.get("findings", []),
+                    }), encoding="utf-8")
+                yield AgentEvent.tool_use(name, self._session_id, "Write",
+                                          summary=".shellmate/REVIEW.json")
             elif "write" in step:
                 # Produce real files, so tests and demos exercise real diffs.
                 spec = step["write"]
