@@ -6,14 +6,14 @@
 
 ## 📍 Where we are right now
 
-> **v0.2 in progress — Phase A done (1 / 11).** ScrumProvider port, execution store and
-> the Task/Sprint FSMs are in. ShellMate owns no Scrum entities, enforced by a test.
-> Last verified: **157 tests green** (10 consecutive clean runs), ruff clean
+> **v0.2 in progress — Phases A and B done (2 / 11).** Provider port + execution store,
+> and worktree ownership now belongs to the Task (one Task = one branch = one PR).
+> Last verified: **170 tests green**, ruff clean
 
 ## ▶️ Next action
 
-> **Phase B — move branch/worktree ownership from Run to TaskExecution.** The highest-risk
-> refactor in v0.2: one Task = one branch = one PR across many Runs.
+> **Phase C — agent roles and the Developer agent**: role→prompt composition, execute
+> ordered Subtasks one at a time, ledger per Task execution.
 >
 > Still outstanding for you, whenever convenient: `bash scripts/test-v02.sh publish`
 > (the live push+PR path has still never run for real).
@@ -33,12 +33,12 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | 3 | Real-world proof (ResumeSpyWeb) | ✅ | 2026-08-01 | run `b4f796c554`: 8 files, 403 insertions, merged |
 | 4 | v0.2 roadmap (Scrum, Human Boundary) | ✅ | 2026-08-02 | [PLAN-v0.2.md](PLAN-v0.2.md) |
 
-### v0.2 — Scrum Orchestration · 1 / 11 phases
+### v0.2 — Scrum Orchestration · 2 / 11 phases
 
 | Phase | What | Status | Date | Commit | Notes |
 |---|---|---|---|---|---|
-| A | Provider port, execution store, FSMs | ✅ | 2026-08-08 | `2c0efe4` | +35 tests. FileScrumProvider reads the human's YAML, never writes |
-| B | Task-owned branch & worktree | ⬜ | | | **Highest technical risk** — refactors v0.1 |
+| A | Provider port, execution store, FSMs | ✅ | 2026-08-08 | `faff662` | +35 tests. FileScrumProvider reads the human's YAML, never writes |
+| B | Task-owned branch & worktree | ✅ | 2026-08-08 | `9a1c33f` | +13 tests. `ensure_worktree` idempotent; branch `agent/<sprint>/<task>`; one active Run per Task |
 | C | Roles + Developer agent | ⬜ | | | |
 | D | Reviewer agent + bounded review loop | ⬜ | | | |
 | E | VcsProvider + PR feedback loop | ⬜ | | | Extends existing GitHub adapter |
@@ -81,6 +81,7 @@ Newest first. One line per working session — what changed, and what it cost us
 
 | Date | What happened |
 |---|---|
+| 2026-08-08 | **Phase B done.** Worktree ownership moved Run → TaskExecution: `ensure_worktree` is idempotent so developer/reviewer/fix runs share one branch; branch named from the tracker (`agent/<sprint>/<task-id>-<slug>`); one-active-Run-per-Task guard; a worktree moved off its branch fails loudly rather than silently switching. v0.1 path unchanged. 170 tests |
 | 2026-08-08 | **Phase A done.** `ScrumProvider` port + frozen read models; `SprintExecution`/`TaskExecution`/`ReviewCycle`/`Finding`; Task + Sprint FSMs with both bounded review loops; migration `0003_execution.sql`; `FileScrumProvider`; Human-Boundary event kinds. 157 tests |
 | 2026-08-08 | **Long-standing flake solved** — and it was a real bug: task marked complete before its run. Fixed the ordering in all four completion/failure paths; 10 consecutive clean suites |
 | 2026-08-02 | Roadmap revised: Human Boundary + Solo/Team modes; ShellMate is **never** the Scrum system of record (ScrumProvider port replaces owned entities); Azure DevOps added as Phase K validation |

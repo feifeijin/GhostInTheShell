@@ -198,7 +198,15 @@ class RunSupervisor:
             await self._to(run, S.RESUMING, note=f"adopted from {prior.value}")
 
     async def _handle_preparing(self, run: Run, task, project) -> None:
+        # A Run belonging to a Task execution is handed its worktree by the Task
+        # coordinator (ADR-0003) — many Runs share one branch. A standalone v0.1 run
+        # still creates its own.
         if not run.worktree_path:
+            if run.task_execution_id:
+                raise RuntimeError(
+                    f"run {run.id} belongs to task execution {run.task_execution_id} "
+                    f"but was dispatched without a worktree — the coordinator must "
+                    f"call TaskWorkspace.ensure() before starting the run")
             await self.d.workspace.validate_project(project.path)
             run.worktree_path, run.branch = await self.d.workspace.create_worktree(
                 project.path, run.id)

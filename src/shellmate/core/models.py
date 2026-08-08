@@ -40,6 +40,16 @@ class DesiredState(str, Enum):
     CANCELLED = "CANCELLED"
 
 
+class AgentRole(str, Enum):
+    """A role is prompt composition and policy, not a different adapter (ADR-0004).
+
+    Defined here, beside the Run enums, because a Run carries its role.
+    """
+
+    DEVELOPER = "developer"
+    REVIEWER = "reviewer"
+
+
 class TaskState(str, Enum):
     PENDING = "PENDING"
     RUNNING = "RUNNING"
@@ -118,6 +128,12 @@ class Run(BaseModel):
     published_branch: str | None = None  # human-readable slug pushed to the remote
     pr_url: str | None = None
     publish_attempts: int = 0
+    # v0.2: a Run's place in the Scrum hierarchy. All optional — a v0.1 standalone
+    # run has none of them and behaves exactly as before.
+    role: AgentRole = AgentRole.DEVELOPER
+    task_execution_id: str | None = None
+    external_subtask_id: str | None = None
+    review_cycle_id: str | None = None
     usage: Usage = Field(default_factory=Usage)
     budget: Budget = Field(default_factory=Budget)
     gate_retries: int = 0
@@ -188,13 +204,6 @@ class EscalationReason(str, Enum):
     MERGE_AUTHORITY = "merge_authority"
     POLICY_BLOCK = "policy_block"
     UNRECOVERABLE_ERROR = "unrecoverable_error"
-
-
-class AgentRole(str, Enum):
-    """A role is prompt composition and policy, not a different adapter."""
-
-    DEVELOPER = "developer"
-    REVIEWER = "reviewer"
 
 
 class ReviewKind(str, Enum):

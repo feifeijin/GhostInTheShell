@@ -54,18 +54,41 @@ class WorkspaceManager:
                 f"project at {project_path} must be a git repository with at least "
                 f"one commit: {exc}") from exc
 
-    async def create_worktree(self, project_path: str, run_id: str) -> tuple[str, str]:
-        """Create the run's worktree + branch. Returns (worktree_path, branch)."""
-        branch = f"shellmate/{run_id}"
-        wt_path = self.worktrees_dir / run_id
+    async def ensure_worktree(self, project_path: str, owner_id: str, branch: str,
+                              base: str = "HEAD") -> tuple[str, str]:
+        """Create the owner's worktree + branch, or adopt it if it already exists.
+
+        **Idempotent by design (ADR-0003).** In v0.1 the owner was a Run and this was
+        called exactly once. In v0.2 the owner is a Task execution and this is called
+        by every Run that works on that Task — developer, reviewer, fix — so calling
+        it again must return the same worktree rather than fail or fork a branch.
+
+        Returns (worktree_path, branch).
+        """
+        wt_path = self.worktrees_dir / owner_id
         wt_path.parent.mkdir(parents=True, exist_ok=True)
-        base_sha = await run_git("rev-parse", "HEAD", cwd=project_path)
-        await run_git("worktree", "add", "-b", branch, str(wt_path), "HEAD",
+
+        if wt_path.exists() and await self.adopt_worktree(str(wt_path)):
+            current = await run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=str(wt_path))
+            if current != branch:
+                # Someone (a human, or a bug) moved our worktree off its branch. Say so
+                # loudly: silently switching would discard or mix work.
+                raise GitError(
+                    f"worktree {wt_path} is on branch '{current}', expected '{branch}' — "
+                    f"resolve manually before ShellMate continues")
+            return str(wt_path), branch
+
+        base_sha = await run_git("rev-parse", base, cwd=project_path)
+        await run_git("worktree", "add", "-b", branch, str(wt_path), base,
                       cwd=project_path)
         meta = wt_path / META_DIR
         meta.mkdir(exist_ok=True)
         (wt_path / BASE_FILE).write_text(base_sha + "\n")
         return str(wt_path), branch
+
+    async def create_worktree(self, project_path: str, run_id: str) -> tuple[str, str]:
+        """v0.1 compatibility: one worktree per Run, branch ``shellmate/<run-id>``."""
+        return await self.ensure_worktree(project_path, run_id, f"shellmate/{run_id}")
 
     async def adopt_worktree(self, worktree_path: str) -> bool:
         """Does a previously created worktree still exist and answer git?"""

@@ -177,8 +177,10 @@ class SqliteStore:
             "INSERT INTO runs(id, task_id, project_id, agent, state, desired_state, attempt,"
             " session_id, session_resumable, worktree_path, branch, resume_at,"
             " pending_question, answer, usage, budget, gate_retries, error,"
-            " published_branch, pr_url, publish_attempts, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " published_branch, pr_url, publish_attempts, role, task_execution_id,"
+            " external_subtask_id, review_cycle_id, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+            " ?, ?, ?, ?, ?)",
             self._run_row(run))
         await self.db.commit()
 
@@ -189,7 +191,8 @@ class SqliteStore:
             "UPDATE runs SET task_id=?, project_id=?, agent=?, state=?, desired_state=?,"
             " attempt=?, session_id=?, session_resumable=?, worktree_path=?, branch=?,"
             " resume_at=?, pending_question=?, answer=?, usage=?, budget=?, gate_retries=?,"
-            " error=?, published_branch=?, pr_url=?, publish_attempts=?,"
+            " error=?, published_branch=?, pr_url=?, publish_attempts=?, role=?,"
+            " task_execution_id=?, external_subtask_id=?, review_cycle_id=?,"
             " created_at=?, updated_at=? WHERE id=?",
             row[1:] + (run.id,))
         await self.db.commit()
@@ -223,7 +226,9 @@ class SqliteStore:
                 _dt(run.resume_at) if run.resume_at else None, run.pending_question,
                 run.answer, run.usage.model_dump_json(), run.budget.model_dump_json(),
                 run.gate_retries, run.error, run.published_branch, run.pr_url,
-                run.publish_attempts, _dt(run.created_at), _dt(run.updated_at))
+                run.publish_attempts, run.role.value, run.task_execution_id,
+                run.external_subtask_id, run.review_cycle_id,
+                _dt(run.created_at), _dt(run.updated_at))
 
     @staticmethod
     def _run(row: Any) -> Run:
@@ -239,7 +244,10 @@ class SqliteStore:
                    budget=Budget.model_validate_json(row["budget"]),
                    gate_retries=row["gate_retries"], error=row["error"],
                    published_branch=row["published_branch"], pr_url=row["pr_url"],
-                   publish_attempts=row["publish_attempts"],
+                   publish_attempts=row["publish_attempts"], role=row["role"],
+                   task_execution_id=row["task_execution_id"],
+                   external_subtask_id=row["external_subtask_id"],
+                   review_cycle_id=row["review_cycle_id"],
                    created_at=_parse_dt(row["created_at"]),
                    updated_at=_parse_dt(row["updated_at"]))
 
