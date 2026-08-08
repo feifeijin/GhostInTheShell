@@ -110,6 +110,9 @@ class Project(BaseModel):
     base_branch: str | None = None  # None -> the repo's current default branch
     merge_policy: MergePolicy = MergePolicy.MANUAL
     merge_method: str = "squash"
+    # Watch the PR's CI and queue a fix when it goes red. Off by default: it spends
+    # quota without being asked, which is a thing to opt into deliberately.
+    ci_watch: bool = False
     created_at: datetime = Field(default_factory=utcnow)
 
 
@@ -147,6 +150,10 @@ class Run(BaseModel):
     published_branch: str | None = None  # human-readable slug pushed to the remote
     pr_url: str | None = None
     publish_attempts: int = 0
+    # CI feedback for a standalone (non-Scrum) run. Bounded, because a build that is
+    # red for a reason no agent can fix would otherwise queue a fix every poll.
+    ci_fix_attempts: int = 0
+    ci_last_state: str = ""
     # v0.2: a Run's place in the Scrum hierarchy. All optional — a v0.1 standalone
     # run has none of them and behaves exactly as before.
     role: AgentRole = AgentRole.DEVELOPER

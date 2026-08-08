@@ -15,6 +15,7 @@ from shellmate.adapters.vcs.github import GitHubProvider
 from shellmate.core.events import EventKind, PlatformEvent
 from shellmate.services.bus import EventBus
 from shellmate.services.checkpoint import Checkpointer
+from shellmate.services.ci_watch import CiWatcher
 from shellmate.services.commands import CommandHandler
 from shellmate.services.config import Config, load_config
 from shellmate.services.identity import policy_from_config
@@ -74,6 +75,10 @@ class Daemon:
         # Tasks deserve a Run, then hands them over. With no provider configured this
         # is None and ShellMate behaves exactly as v0.1.
         self.orchestrators: list[SprintOrchestrator] = []
+        # Closes the loop for standalone runs: red CI becomes a follow-up task.
+        # Scrum tasks are excluded — their coordinator already owns the PR loop.
+        self.ci_watcher = CiWatcher(self.store, self.bus, provider, self.notifier)
+        self._ci_task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self.started = asyncio.Event()  # readiness: store migrated, scheduler running
         self._api_server = None
@@ -91,12 +96,19 @@ class Daemon:
                  self.cfg.max_concurrent)
         await self.scheduler.start()
         await self._start_orchestrators()
+        self._ci_task = asyncio.create_task(self._ci_loop(), name="ci-watch")
         await self._start_api()
         self._install_signal_handlers()
         self.started.set()
         await self._stop.wait()
         log.info("shutting down: checkpointing in-flight runs")
         await self._stop_api()
+        if self._ci_task is not None:
+            self._ci_task.cancel()
+            try:
+                await self._ci_task
+            except asyncio.CancelledError:
+                pass
         for orch in self.orchestrators:
             await orch.stop()
         await self.scheduler.stop()
@@ -107,6 +119,16 @@ class Daemon:
                 log.exception("channel %s failed to stop", channel.name)
         await self.bus.publish(PlatformEvent(kind=EventKind.DAEMON, data={"event": "stopped"}))
         await self.store.close()
+
+    async def _ci_loop(self) -> None:
+        """Poll published runs. Survives anything: a code host being down for an
+        hour must not take the daemon with it."""
+        while not self._stop.is_set():
+            try:
+                await self.ci_watcher.tick()
+            except Exception:  # noqa: BLE001
+                log.exception("ci watch tick failed")
+            await asyncio.sleep(self.cfg.ci_poll_s)
 
     async def _start_orchestrators(self) -> None:
         """One orchestrator per registered project.

@@ -128,6 +128,9 @@ class Config(BaseModel):
     permission_mode: str = "acceptEdits"
     # Publishing is opt-in twice: a provider here, and publish=true per project.
     publish_provider: str | None = "github"
+    # How often to ask the code host about a published run's CI. A minute is plenty:
+    # builds take minutes, and every poll is an API call against someone's rate limit.
+    ci_poll_s: float = 60.0
     scrum: ScrumConfig = Field(default_factory=lambda: ScrumConfig())
     identity: IdentityConfig = Field(default_factory=lambda: IdentityConfig())
     # Saved prompts, so the useful chat command is short: `task myapp /bug it 500s`.

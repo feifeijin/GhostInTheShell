@@ -6,16 +6,15 @@
 
 ## 📍 Where we are right now
 
-> **v0.3 in progress.** The friction pass is shipped (honest cost display,
-> `task show/edit/cancel`, `--base`, `run archive`), and so is the identity model
-> with `task` from chat. Left in v0.3: CI watch for standalone runs, and the
-> approval service with Telegram buttons.
+> **v0.3 nearly complete.** Friction pass, identity model + `task` from chat, and
+> the CI feedback loop for standalone runs are all shipped. Left: the approval
+> service with interactive Telegram buttons.
 >
 > **v0.2 is code-complete; Phase K is half done.** The Azure DevOps `ScrumProvider`
 > exists and passes the same contract suite as the file provider — but has never
 > touched a real ADO organisation. `bash scripts/test-v02.sh sprint` runs a whole
 > sprint unattended in ~20 seconds.
-> Last verified: **428 tests green**, ruff clean
+> Last verified: **444 tests green**, ruff clean
 
 ## ▶️ Next action — **yours, not mine**
 
@@ -95,6 +94,7 @@ Newest first. One line per working session — what changed, and what it cost us
 
 | Date | What happened |
 |---|---|
+| 2026-08-08 | **CI feedback loop for standalone runs.** v0.2 gave Scrum tasks a PR loop; a plain v0.1 run had nowhere for CI to report back to, so a red branch just sat there — the exact shape of problem ShellMate exists to remove. The fix is a refusal to build a second pipeline: a red build becomes an ordinary Task with `base_ref` set to the published branch, and dispatch/worktree/quota/gates/re-publish all work unchanged. Three bounds, all tested: two attempts; identical failing checks twice means the last fix didn't work so a third won't either; off by default because it spends quota without being asked. Scrum runs are excluded — two systems polling one PR would fight over it. The prompt points the agent at the CI config and forbids guessing from check names, and tells it to stop rather than work around a failure outside the repo. 444 tests |
 | 2026-08-08 | **Identity model + `task` from chat.** Three roles, one function: OBSERVER reads, OPERATOR steers, AUTHOR creates. The split that matters is the last one — a compromised operator can stop your sprint, a compromised author can tell an agent with repo write access to do anything. `task` is the only verb behind AUTHOR, and no chat channel has it by default. The default role is OPERATOR, *not* OBSERVER: a channel allowlist already meant "I trust this person to steer", and quietly downgrading that on upgrade would break working setups for no security gain — the existing test suite caught exactly that when I got it wrong first time. A verb missing from the permission map is denied rather than allowed. Templates keep the phone command short, because typing a careful prompt on a phone is how you get a careless prompt. 428 tests |
 | 2026-08-08 | **The friction pass (v0.3 begins).** Four fixes, all born from things that went wrong in real use rather than from the roadmap. `display.py` puts tokens first and dollars in a labelled parenthetical — a bare `$1.60` to someone on a subscription is a small lie that causes a real moment of alarm, which is exactly the feedback that produced it. `task show/edit/cancel`: editing a *running* task is refused, because the agent already holds the old prompt and the ledger already records the old goal, so changing the row underneath would produce a run whose history disagrees with its instructions. `--base` lets a follow-up build on the previous branch, checked at submit time rather than at 3am. `run archive` refuses — not warns — when a branch is unmerged and unpushed, and the refusal prints the `git log` command to inspect it first; `default_branch()` is read from the repo rather than assumed, because this project's own repo is on `master` and guessing is how cleanup becomes data loss. 405 tests |
 | 2026-08-08 | **Phase K, first half.** `AzureDevOpsScrumProvider`: iterations→sprint, top-level work items→tasks, `Hierarchy-Forward` children→subtasks ordered by `StackRank`, HTML descriptions stripped to prose, all three process-template state vocabularies, on-prem base URLs, auth discovered from PAT / pipeline token / `az` in that order. Two things worth recording: (a) write-back was **narrowed** from the plan — moving a card to Active is a claim about someone's board that a human may have deliberately not made, so it posts a comment and nothing else; (b) generalizing the contract suite for a second provider found a design flaw in the contract itself — it required `sprint.goal`, which ADO iterations do not have. A contract that demands a field only one tracker has is a contract written for one tracker; the requirement was dropped rather than faked. 377 tests |

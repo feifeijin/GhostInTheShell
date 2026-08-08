@@ -250,6 +250,30 @@ same tokens would cost at list API prices, and your real constraint is the quota
 window, not the money. `run show` spells this out. If you are on API billing, the
 number is the one you want.
 
+## 6a. Let it fix its own red build
+
+```bash
+shellmate project add ~/code/myapp --publish --ci-watch --gate "npm test"
+```
+
+With `--ci-watch`, ShellMate polls the PR it opened. If CI goes red it queues a
+**normal task** on the same branch with the failure as the goal — no special
+pipeline, so quota waiting, gates and re-publishing to the same PR all work exactly
+as they already do.
+
+It stops in three ways, because an unattended loop that spends a quota window per
+attempt needs to:
+
+- **two attempts**, then it asks you instead;
+- **the same failing checks twice** means the last fix did not work, and trying
+  again with the same information will not help;
+- it is **off by default** — this queues work without being asked.
+
+The fixing agent is pointed at the CI configuration and told to run the same
+commands locally, not to guess from check names. If the failure is outside the
+repository — a missing secret, an unavailable service — it is told to say so in the
+ledger and stop rather than work around it.
+
 ## 6b. Queue work from your phone
 
 Chat could always *steer* runs — pause, resume, cancel, answer. From v0.3 it can

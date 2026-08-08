@@ -130,6 +130,9 @@ def project_add(
         "manual", help="manual | auto_when_green — auto is solo-mode only and still "
                        "requires green CI, no conflicts and no unresolved feedback"),
     merge_method: str = typer.Option("squash", help="squash | merge | rebase"),
+    ci_watch: bool = typer.Option(
+        False, "--ci-watch/--no-ci-watch",
+        help="Watch the PR's CI and queue a fix task when it goes red"),
 ) -> None:
     """Register a project (must be a git repo with at least one commit)."""
     resolved = str(Path(path).expanduser().resolve())
@@ -152,10 +155,13 @@ def project_add(
             project = Project(name=name or Path(resolved).name, path=resolved,
                               default_agent=agent, gates=list(gate),
                               publish=publish, remote=remote, base_branch=base,
-                              merge_policy=policy, merge_method=merge_method)
+                              merge_policy=policy, merge_method=merge_method,
+                              ci_watch=ci_watch)
             await store.upsert_project(project)
             extra = (f"; publishes to {remote}" + (f" (base {base})" if base else "")
                      if publish else "; publishing off")
+            if ci_watch:
+                extra += "; watches CI and queues fixes"
             if policy is MergePolicy.AUTO_WHEN_GREEN:
                 extra += f"; auto-merge ({merge_method}) when green, solo mode only"
             return f"project '{project.name}' registered ({project.id}){extra}"
