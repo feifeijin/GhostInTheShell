@@ -549,11 +549,11 @@ technical risk; Phase K carries the reality risk.
 - [x] **Tests:** each reason code escalates and resumes correctly; Team Mode drafts but does not send; Solo Mode may post; escalated Tasks free their concurrency slot; a resolved escalation returns to the exact prior state
 
 ### Phase H — Sprint artifacts *(extended with intervention metrics)*
-- [ ] H1 `services/sprint_report.py` reading only the event log
-- [ ] H2 Demo Brief generator
-- [ ] H3 Retro Draft including intervention count/reasons, zero-intervention share, approval-rate-by-iteration
-- [ ] H4 `REPORTING` state wiring; artifacts written to the data dir (and optionally the repo)
-- [ ] **Tests:** golden-file rendering from a synthetic event log; artifacts survive partial data; intervention metrics computable **from events alone** (the §1.5 guarantee)
+- [x] H1 `services/sprint_report.py` reading only the event log
+- [x] H2 Demo Brief generator
+- [x] H3 Retro Draft including intervention count/reasons, zero-intervention share, approval-rate-by-iteration
+- [x] H4 `REPORTING` state wiring; artifacts written to the data dir (and optionally the repo)
+- [x] **Tests:** golden-file rendering from a synthetic event log; artifacts survive partial data; intervention metrics computable **from events alone** (the §1.5 guarantee)
 
 ### Phase I — Sprint acceptance test *(extended: both modes)*
 - [ ] I1 Solo Mode E2E with MockAgent + FileScrumProvider: 3 Tasks, one with ordered Subtasks, one failing review twice, one receiving PR feedback

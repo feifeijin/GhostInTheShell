@@ -40,8 +40,9 @@ from shellmate.core.models import (
     TaskState,
 )
 from shellmate.core.policy import default_budget
-from shellmate.core.ports import PublishError, StateStore
+from shellmate.core.ports import Notification, PublishError, StateStore
 from shellmate.core.scrum import ScrumProvider, ScrumProviderError, SprintRef, TaskRef
+from shellmate.services import sprint_report
 from shellmate.services import subtasks as subtask_svc
 from shellmate.services.bus import EventBus
 from shellmate.services.escalation import EscalationService
@@ -71,7 +72,8 @@ class SprintOrchestrator:
                  workspaces: TaskWorkspace, notifier: Notifier | None = None,
                  report_status: bool = False,
                  coordinator: TaskCoordinator | None = None,
-                 publisher: Publisher | None = None) -> None:
+                 publisher: Publisher | None = None,
+                 artifacts_dir: str | None = None) -> None:
         self.store = store
         self.bus = bus
         self.provider = provider
@@ -79,6 +81,7 @@ class SprintOrchestrator:
         self.notifier = notifier
         self.coordinator = coordinator
         self.publisher = publisher
+        self.artifacts_dir = artifacts_dir
         self.escalations = EscalationService(store, bus, notifier)
         if coordinator is not None:
             # Share one boundary object so an escalation raised deep in the task
@@ -161,7 +164,31 @@ class SprintOrchestrator:
         executions = await self.store.list_task_executions(sx.id)
         if sprint_is_finished(executions) and sx.state is X.ACTIVE:
             await self._to_sprint(sx, X.REPORTING, "all tasks terminal or waiting")
+            await self._report_sprint(sx)
         return dispatch
+
+    async def _report_sprint(self, sx: SprintExecution) -> None:
+        """Write the Demo Brief and Retro Draft once the sprint stops moving.
+
+        Written even when tasks are still parked on a human: "here is what got done
+        and here is what is waiting on you" is more useful the day before the demo
+        than a report that only appears once everything is perfect.
+        """
+        if not self.artifacts_dir:
+            return
+        try:
+            paths = await sprint_report.write(self.store, sx, self.artifacts_dir)
+        except OSError as exc:
+            log.warning("could not write sprint artifacts: %s", exc)
+            return
+        await self.bus.publish(PlatformEvent(
+            kind=EventKind.SPRINT_PROGRESS, project_id=sx.project_id,
+            data={"sprint_execution_id": sx.id, "artifacts": paths}))
+        if self.notifier:
+            await self.notifier.notify(Notification(
+                kind="done",
+                text=f"Sprint {sx.sprint_name} wrapped up. Demo brief and retro "
+                     f"draft:\n" + "\n".join(paths)))
 
     # -- advancing in-flight work -------------------------------------------
     async def _advance_all(self, sx: SprintExecution, project: Project,

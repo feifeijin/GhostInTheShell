@@ -270,12 +270,18 @@ class SqliteStore:
         event.id = cur.lastrowid
         return event.id
 
-    async def tail_events(self, n: int = 50, run_id: str | None = None) -> list[PlatformEvent]:
+    async def tail_events(self, n: int = 50, run_id: str | None = None,
+                          project_id: str | None = None) -> list[PlatformEvent]:
+        clauses, params = [], []
         if run_id:
-            cur = await self.db.execute(
-                "SELECT * FROM events WHERE run_id = ? ORDER BY id DESC LIMIT ?", (run_id, n))
-        else:
-            cur = await self.db.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (n,))
+            clauses.append("run_id = ?")
+            params.append(run_id)
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(project_id)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        cur = await self.db.execute(
+            f"SELECT * FROM events{where} ORDER BY id DESC LIMIT ?", [*params, n])
         rows = list(await cur.fetchall())
         rows.reverse()
         return [PlatformEvent(id=r["id"], ts=_parse_dt(r["ts"]), kind=r["kind"],

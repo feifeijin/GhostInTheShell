@@ -17,6 +17,7 @@ from shellmate.adapters.store.sqlite import SqliteStore
 from shellmate.core import fsm
 from shellmate.core.models import MergePolicy, Project, Task
 from shellmate.core.ports import InboundCommand
+from shellmate.services import sprint_report
 from shellmate.services.bus import EventBus
 from shellmate.services.commands import CommandHandler
 from shellmate.services.config import (
@@ -36,12 +37,14 @@ run_app = typer.Typer(help="Steer runs", no_args_is_help=True)
 events_app = typer.Typer(help="Inspect the event log", no_args_is_help=True)
 daemon_app = typer.Typer(help="Run the daemon", no_args_is_help=True)
 needs_app = typer.Typer(help="Things waiting on you", no_args_is_help=True)
+sprint_app = typer.Typer(help="Sprints and their artifacts", no_args_is_help=True)
 app.add_typer(project_app, name="project")
 app.add_typer(task_app, name="task")
 app.add_typer(run_app, name="run")
 app.add_typer(events_app, name="events")
 app.add_typer(daemon_app, name="daemon")
 app.add_typer(needs_app, name="needs-me")
+app.add_typer(sprint_app, name="sprint")
 
 _state: dict = {"config": None}
 
@@ -417,6 +420,57 @@ def needs_cancel(execution_id: str = typer.Argument(...),
             svc = EscalationService(store, EventBus(store))
             tx = await svc.cancel(tx, note)
             return (f"{tx.id} cancelled; branch {tx.branch or '-'} left in place")
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+# -- sprints -----------------------------------------------------------------
+@sprint_app.command("status")
+def sprint_status(project: str | None = typer.Option(None)) -> None:
+    """Where each sprint stands, and how often it has needed you."""
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            proj = await store.get_project(project) if project else None
+            sprints = await store.list_sprint_executions(
+                project_id=proj.id if proj else None)
+            if not sprints:
+                return "no sprints yet — point a ScrumProvider at a project first"
+            out = []
+            for sx in sprints:
+                executions = await store.list_task_executions(sx.id)
+                events = await store.tail_events(5000, project_id=sx.project_id)
+                m = sprint_report.compute_metrics(events, executions)
+                out.append(f"{sx.sprint_name or sx.external_sprint_id}  [{sx.state.value}]"
+                           f"  {m.tasks_done}/{m.tasks_total} done"
+                           f"  · needed you {m.interventions}×"
+                           f"  · {m.zero_intervention_share:.0%} ran clean")
+            return "\n".join(out)
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+@sprint_app.command("report")
+def sprint_report_cmd(
+    sprint: str | None = typer.Argument(None, help="Sprint execution id or name"),
+) -> None:
+    """Write the Demo Brief and Retro Draft for a sprint."""
+    async def go() -> str:
+        cfg = _cfg()
+        store = await _open_store(cfg)
+        try:
+            sprints = await store.list_sprint_executions()
+            if sprint:
+                sprints = [s for s in sprints
+                           if sprint in (s.id, s.sprint_name, s.external_sprint_id)]
+            if not sprints:
+                return f"no sprint matching {sprint!r}" if sprint else "no sprints yet"
+            written = []
+            for sx in sprints:
+                written += await sprint_report.write(store, sx, str(cfg.data_path))
+            return "written:\n" + "\n".join(f"  {p}" for p in written)
         finally:
             await store.close()
     typer.echo(_run(go()))
