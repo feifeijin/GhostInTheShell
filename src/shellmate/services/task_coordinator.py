@@ -34,7 +34,7 @@ from shellmate.core.models import (
     TaskExecution,
     TaskExecutionState,
 )
-from shellmate.core.ports import StateStore, VcsProvider
+from shellmate.core.ports import Notification, StateStore, VcsProvider
 from shellmate.core.scrum import SprintRef, TaskRef
 from shellmate.services import review as review_svc
 from shellmate.services import subtasks as subtask_svc
@@ -260,16 +260,49 @@ class TaskCoordinator:
                 project, tx, EscalationReason.MERGE_AUTHORITY,
                 f"auto-merge was refused by the remote: {result.detail}")
 
-        # AWAIT_MERGE
-        await self._to(project, tx, T.AWAITING_MERGE, decision.reason)
+        # AWAIT_MERGE. This *is* an intervention — it is the single most common one —
+        # so it is recorded as such, or the sprint report would claim ShellMate needed
+        # nobody while every task sat waiting for a human to press Merge.
+        #
+        # It does not become NEEDS_HUMAN: AWAITING_MERGE is its own wait state, holds
+        # no concurrency slot, and keeps polling, so the human merging in the browser
+        # is enough. Requiring `needs-me resolve` on top would be busywork.
+        if tx.state is not T.AWAITING_MERGE:
+            await self._to(project, tx, T.AWAITING_MERGE, decision.reason)
+            await self._record_intervention(
+                project, tx,
+                decision.escalation or EscalationReason.MERGE_AUTHORITY,
+                decision.reason)
         return Advance("waiting", decision.reason,
                        escalation=decision.escalation, next_state=T.AWAITING_MERGE)
+
+    async def _record_intervention(self, project: Project, tx: TaskExecution,
+                                   reason: EscalationReason, detail: str) -> None:
+        """Note that a human is needed, without stopping the Task."""
+        tx.escalation_reason = reason
+        tx.escalation_detail = detail[:1000]
+        tx.escalated_at = utcnow()
+        await self.store.upsert_task_execution(tx)
+        await self.bus.publish(PlatformEvent(
+            kind=EventKind.HUMAN_INTERVENTION_REQUIRED, project_id=project.id,
+            data={"task_execution_id": tx.id, "external_task_id": tx.external_task_id,
+                  "reason": reason.value, "detail": detail[:500],
+                  "blocking": False, "pr_url": tx.pr_url or ""}))
+        if self.escalations.notifier:
+            await self.escalations.notifier.notify(Notification(
+                kind="done",
+                text=f"✅ {tx.title or tx.external_task_id} is ready to merge"
+                     + (f"\n{tx.pr_url}" if tx.pr_url else "")))
 
     async def _after_pr_rework(self, project, sx, tx, task, sprint,
                                subtasks) -> Advance:
         """A PR fix Run finished: re-publish, which pushes to the same branch and
-        updates the same pull request."""
-        await self._to(project, tx, T.IN_PR_REVIEW, "fix pushed; awaiting review")
+        updates the same pull request.
+
+        The state change is left to the publisher — moving to IN_PR_REVIEW here and
+        again on publish would be a self-transition the FSM rightly rejects, and
+        claiming "awaiting review" before the push has landed would be a lie.
+        """
         return Advance("publish", "re-push after PR feedback",
                        next_state=T.IN_PR_REVIEW)
 

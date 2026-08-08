@@ -229,7 +229,14 @@ class SprintOrchestrator:
             return
         order = await self.store.get_task(runs[-1].task_id)
         try:
-            result = await self.publisher.publish(runs[-1], order, project)
+            result = await self.publisher.publish(
+                runs[-1], order, project,
+                # One Task = one branch = one PR, regardless of how many Runs it
+                # took to get here.
+                remote_branch=tx.published_branch or tx.branch,
+                title=task.title,
+                # Only a branch we have already published may be force-pushed.
+                force=bool(tx.published_branch))
         except PublishError as exc:
             if exc.fatal:
                 await self._escalate(project, tx, EscalationReason.UNRECOVERABLE_ERROR,

@@ -232,10 +232,13 @@ async def test_pr_comments_become_findings_and_a_fix_run(env):
     assert "null check" in step.prompt
     assert tx.state is T.PR_REWORK and tx.pr_review_iterations == 1
 
-    # the fix lands: re-publish to the same branch, same PR
+    # the fix lands: re-publish to the same branch, same PR. The state stays
+    # PR_REWORK until the push actually happens — claiming "in review" before the
+    # code is on the remote would be a lie the next tick would have to undo.
     await finished_run(store, project, tx)
     step = await advance(coord, project, sx, tx)
-    assert step.action == "publish" and tx.state is T.IN_PR_REVIEW
+    assert step.action == "publish"
+    assert step.next_state is T.IN_PR_REVIEW and tx.state is T.PR_REWORK
 
 
 async def test_a_teammate_question_escalates_with_a_draft_reply(env):

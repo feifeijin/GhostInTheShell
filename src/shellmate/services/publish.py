@@ -79,7 +79,17 @@ class Publisher:
         return bool(project.publish and self.provider is not None)
 
     async def publish(self, run: Run, task: Task, project: Project,
-                      gate_summary: str = "") -> PublishResult:
+                      gate_summary: str = "",
+                      remote_branch: str | None = None,
+                      title: str | None = None,
+                      force: bool | None = None) -> PublishResult:
+        """Push the run's branch and open or update its pull request.
+
+        ``remote_branch`` and ``title`` let a Scrum Task own the naming. Without
+        them the v0.1 rule applies — one Run, one branch, one PR — but a Task made
+        of six Runs must produce **one** pull request, so the caller supplies the
+        Task's branch and the tracker's title instead.
+        """
         if self.provider is None:  # pragma: no cover - guarded by enabled_for
             raise PublishError("no VCS provider configured", fatal=True,
                                error_class="publish_unconfigured")
@@ -88,19 +98,23 @@ class Publisher:
         if not ok:
             raise PublishError(why, fatal=True, error_class="publish_unavailable")
 
-        remote_branch = run.published_branch or branch_name_for(task, run)
+        remote_branch = remote_branch or run.published_branch or branch_name_for(task, run)
+        # Force means "we have pushed this exact branch before", never "the names
+        # differ" — a first push must never be forced, even when the caller supplied
+        # the branch name. A Task re-pushing after rework passes force=True itself.
+        already_published = bool(run.published_branch) if force is None else force
         ledger_text = Ledger(run.worktree_path).read() if run.worktree_path else ""
 
         # force is safe here and only here: the remote branch is one we named and own.
         await self.provider.push(project.path, run.branch, remote_branch,
-                                 remote=project.remote, force=bool(run.published_branch))
+                                 remote=project.remote, force=already_published)
 
         run.published_branch = remote_branch
         await self.store.update_run(run)
 
         result = await self.provider.open_or_update_pr(
             project.path, head=remote_branch, base=project.base_branch,
-            title=pr_title_for(task),
+            title=title or pr_title_for(task),
             body=pr_body_for(run, task, project, ledger_text, gate_summary))
 
         run.pr_url = result.pr_url

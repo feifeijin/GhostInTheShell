@@ -556,12 +556,12 @@ technical risk; Phase K carries the reality risk.
 - [x] **Tests:** golden-file rendering from a synthetic event log; artifacts survive partial data; intervention metrics computable **from events alone** (the §1.5 guarantee)
 
 ### Phase I — Sprint acceptance test *(extended: both modes)*
-- [ ] I1 Solo Mode E2E with MockAgent + FileScrumProvider: 3 Tasks, one with ordered Subtasks, one failing review twice, one receiving PR feedback
-- [ ] I2 Team Mode E2E: a PR comment requiring a human reply escalates, is resolved by a simulated human, and execution resumes
-- [ ] I3 The same Sprint crossing a simulated quota window
-- [ ] I4 The same Sprint with a daemon kill and restart mid-flight
-- [ ] I5 Assert: all Tasks terminal, PRs opened, Demo and Retro generated, full event trail, every intervention recorded with a reason
-- [ ] **Tests:** this phase *is* the test
+- [x] I1 Solo Mode E2E with MockAgent + FileScrumProvider: 3 Tasks, one with ordered Subtasks, one failing review twice, one receiving PR feedback
+- [x] I2 Team Mode E2E: a PR comment requiring a human reply escalates, is resolved by a simulated human, and execution resumes
+- [x] I3 The same Sprint crossing a simulated quota window
+- [x] I4 The same Sprint with a daemon kill and restart mid-flight
+- [x] I5 Assert: all Tasks terminal, PRs opened, Demo and Retro generated, full event trail, every intervention recorded with a reason
+- [x] **Tests:** this phase *is* the test
 
 ### Phase J — Documentation, ADRs, verification
 - [ ] J1 ADRs 0003–0013 (§10)

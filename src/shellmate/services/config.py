@@ -32,6 +32,14 @@ log_level = "INFO"
 # removes all friction and all guardrails. Choose deliberately.
 permission_mode = "acceptEdits"
 
+[scrum]
+# Off by default. Set a provider to let ShellMate run a whole sprint: it reads the
+# sprint from your tracker every few seconds and executes it. It never writes your
+# planning back — priority, scope and ordering stay yours.
+# provider = "file"                 # reads .shellmate/sprint.yaml in each project
+# mode = "solo"                     # "team" refuses to reply or merge on your behalf
+# max_concurrent_tasks = 2          # parallel tasks burn quota in parallel too
+
 [api]
 # REST + WebSocket, for your own products and webhooks. Loopback-only unless you
 # set a token; reach it remotely over SSH or Tailscale rather than exposing it.
@@ -73,6 +81,21 @@ class ApiConfig(BaseModel):
         return None
 
 
+class ScrumConfig(BaseModel):
+    """Sprint orchestration. Off unless ``provider`` is set — without it ShellMate
+    behaves exactly as v0.1: a task queue you feed by hand."""
+
+    provider: str | None = None       # "file" today; "azure_devops" in Phase K
+    tick_s: float = 5.0
+    mode: str = "solo"                # "team" refuses to reply or merge on your behalf
+    max_concurrent_tasks: int = 2
+    # Writing status back is opt-in and narrow: execution facts only, never scope.
+    report_status: bool = False
+
+    def enabled(self) -> bool:
+        return bool(self.provider)
+
+
 class Config(BaseModel):
     data_dir: str = "~/.local/share/shellmate"
     max_concurrent: int = 2
@@ -84,6 +107,7 @@ class Config(BaseModel):
     permission_mode: str = "acceptEdits"
     # Publishing is opt-in twice: a provider here, and publish=true per project.
     publish_provider: str | None = "github"
+    scrum: ScrumConfig = Field(default_factory=lambda: ScrumConfig())
     resume_jitter_s: tuple[float, float] = (30.0, 180.0)
     log_level: str = "INFO"
     api: ApiConfig = Field(default_factory=lambda: ApiConfig())

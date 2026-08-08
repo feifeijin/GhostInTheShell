@@ -324,7 +324,13 @@ class RunSupervisor:
         if result.passed:
             await self.d.checkpointer.checkpoint(run, "final")
             self._gate_summary = result.feedback[:200]
-            if self.d.publisher is not None and self.d.publisher.enabled_for(project):
+            # A Run belonging to a Task execution never publishes itself: one Task
+            # is one branch and one pull request, and the Task coordinator decides
+            # when that PR should exist. A Run publishing here would open a PR per
+            # subtask and per review round.
+            owned_by_task = bool(run.task_execution_id)
+            if (not owned_by_task and self.d.publisher is not None
+                    and self.d.publisher.enabled_for(project)):
                 await self._to(run, S.PUBLISHING, note="gates passed; publishing")
             else:
                 summary = await self._safe_diff(run)

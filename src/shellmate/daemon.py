@@ -19,11 +19,15 @@ from shellmate.services.commands import CommandHandler
 from shellmate.services.config import Config, load_config
 from shellmate.services.logsetup import setup_logging
 from shellmate.services.notify import Notifier
+from shellmate.services.orchestrator import SprintOrchestrator
 from shellmate.services.publish import Publisher
 from shellmate.services.quota import QuotaTracker
 from shellmate.services.registry import AgentRegistry
 from shellmate.services.scheduler import Scheduler
+from shellmate.services.scrum_registry import make_scrum_provider
 from shellmate.services.supervisor import Deps, SupervisorConfig
+from shellmate.services.task_coordinator import TaskCoordinator
+from shellmate.services.task_workspace import TaskWorkspace
 from shellmate.services.workspace import WorkspaceManager
 
 log = logging.getLogger(__name__)
@@ -62,6 +66,10 @@ class Daemon:
         if cfg.telegram.enabled():
             self.channels.append(TelegramChannel(cfg.telegram.token,
                                                  cfg.telegram.allowed_chat_ids))
+        # Sprint orchestration sits *above* the scheduler: it decides which external
+        # Tasks deserve a Run, then hands them over. With no provider configured this
+        # is None and ShellMate behaves exactly as v0.1.
+        self.orchestrators: list[SprintOrchestrator] = []
         self._stop = asyncio.Event()
         self.started = asyncio.Event()  # readiness: store migrated, scheduler running
         self._api_server = None
@@ -78,12 +86,15 @@ class Daemon:
                  self.registry.names(), [c.name for c in self.channels],
                  self.cfg.max_concurrent)
         await self.scheduler.start()
+        await self._start_orchestrators()
         await self._start_api()
         self._install_signal_handlers()
         self.started.set()
         await self._stop.wait()
         log.info("shutting down: checkpointing in-flight runs")
         await self._stop_api()
+        for orch in self.orchestrators:
+            await orch.stop()
         await self.scheduler.stop()
         for channel in self.channels:
             try:
@@ -92,6 +103,42 @@ class Daemon:
                 log.exception("channel %s failed to stop", channel.name)
         await self.bus.publish(PlatformEvent(kind=EventKind.DAEMON, data={"event": "stopped"}))
         await self.store.close()
+
+    async def _start_orchestrators(self) -> None:
+        """One orchestrator per registered project.
+
+        Per project rather than one global loop because a sprint belongs to a
+        repository: its provider, its branch naming, its merge policy and its
+        concurrency budget are all project-scoped, and a shared loop would have to
+        re-derive all of that on every task anyway.
+        """
+        if not self.cfg.scrum.enabled():
+            return
+        provider = make_scrum_provider(self.cfg.scrum.provider)
+        if provider is None:
+            log.error("unknown scrum provider %r; sprint orchestration disabled",
+                      self.cfg.scrum.provider)
+            return
+        usable, why = await provider.available()
+        if not usable:
+            log.error("scrum provider %s unusable: %s", provider.name, why)
+            return
+
+        workspaces = TaskWorkspace(self.store, self.workspace)
+        for project in await self.store.list_projects():
+            coordinator = TaskCoordinator(self.store, self.bus,
+                                          vcs=self.publisher.provider)
+            orch = SprintOrchestrator(
+                self.store, self.bus, provider, workspaces,
+                notifier=self.notifier, coordinator=coordinator,
+                publisher=self.publisher,
+                report_status=self.cfg.scrum.report_status,
+                artifacts_dir=str(self.cfg.data_path))
+            await orch.start(project, tick_s=self.cfg.scrum.tick_s)
+            self.orchestrators.append(orch)
+        if self.orchestrators:
+            log.info("sprint orchestration on: provider=%s mode=%s projects=%d",
+                     provider.name, self.cfg.scrum.mode, len(self.orchestrators))
 
     async def _start_api(self) -> None:
         """Serve REST/WS in-process, so the API sees the same store and event bus."""

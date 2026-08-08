@@ -51,7 +51,11 @@ class MockSession:
         self._adapter = adapter
         self._ctx = ctx
         self._scenario = scenario
-        self._cursor_path = Path(ctx.workdir) / CURSOR_FILE
+        # Keyed by run, not by worktree: under Scrum orchestration many Runs share
+        # one Task worktree, and a shared cursor would make the reviewer resume from
+        # wherever the developer stopped. Resume within a run keeps the same id, so
+        # the cursor's original purpose is untouched.
+        self._cursor_path = Path(ctx.workdir) / f"{CURSOR_FILE}_{ctx.run.id}"
         self._cursor = self._load_cursor()
         self._session_id = f"mock-{ctx.task.id}-{self._cursor}"
         self._stopped = False
@@ -163,13 +167,21 @@ class MockAgentAdapter:
         AgentCapability.QUOTA_PROBE,
     })
 
-    def __init__(self, default_scenario: list[dict[str, Any]] | None = None) -> None:
+    def __init__(self, default_scenario: list[dict[str, Any]] | None = None,
+                 scenario_for: Any = None) -> None:
         self.default_scenario = default_scenario or DEFAULT_SCENARIO
+        # Under Scrum orchestration the prompt is composed by ShellMate, not written
+        # by the test, so a JSON prompt can no longer carry the scenario. This hook
+        # lets a test choose one from the *context* — role, task, attempt — which is
+        # how a real agent would differ anyway.
+        self.scenario_for = scenario_for
         self.probe_ok = True
         self.sessions: list[MockSession] = []
 
     async def start(self, ctx: StartContext) -> MockSession:
+        chosen = self.scenario_for(ctx) if self.scenario_for else None
         scenario = (ctx.extra.get("scenario")
+                    or chosen
                     or _scenario_from_prompt(ctx.task.prompt)
                     or self.default_scenario)
         session = MockSession(self, ctx, scenario)

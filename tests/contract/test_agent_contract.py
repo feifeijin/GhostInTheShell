@@ -17,10 +17,13 @@ from shellmate.core.ports import AgentAdapter, AgentSession, StartContext
 
 
 def make_ctx(tmp_path, adapter_name: str, scenario: list[dict[str, Any]] | None = None,
-             resume_session_id: str | None = None) -> StartContext:
+             resume_session_id: str | None = None,
+             run: Run | None = None) -> StartContext:
+    """Build a start context. Pass ``run`` to resume: a resumed session belongs to
+    the *same* Run, which is what the supervisor does and what adapters assume."""
     project = Project(name="p", path=str(tmp_path))
     task = Task(project_id=project.id, title="t", prompt="do the thing")
-    run = Run(task_id=task.id, project_id=project.id, agent=adapter_name)
+    run = run or Run(task_id=task.id, project_id=project.id, agent=adapter_name)
     extra = {"scenario": scenario} if scenario else {}
     return StartContext(run=run, task=task, project=project, workdir=str(tmp_path),
                         instructions=task.prompt, resume_session_id=resume_session_id,
@@ -71,7 +74,8 @@ async def test_resume_continues_not_repeats(adapter, tmp_path):
     first_events = await collect(first)
     assert any(e.type is AgentEventType.LIMIT_REACHED for e in first_events)
 
-    ctx2 = make_ctx(tmp_path, adapter.name, scenario, resume_session_id=first.session_id)
+    ctx2 = make_ctx(tmp_path, adapter.name, scenario,
+                    resume_session_id=first.session_id, run=ctx.run)
     second = await adapter.start(ctx2)
     second_events = await collect(second)
     outputs = [e.data["text"] for e in second_events if e.type is AgentEventType.OUTPUT]

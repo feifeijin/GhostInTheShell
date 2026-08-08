@@ -34,6 +34,11 @@ class Scheduler:
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
+        # Reset the stop flag: without this a scheduler that has been stopped once
+        # starts a loop that exits immediately, and every subsequent run silently
+        # does nothing. Restart-after-stop is real — tests do it, and so does an API
+        # caller pausing and resuming the daemon's work.
+        self._stopping = False
         await self.adopt_all()
         self._loop_task = asyncio.create_task(self._loop(), name="scheduler")
 
@@ -85,9 +90,16 @@ class Scheduler:
             await asyncio.sleep(self.tick_s)
 
     async def dispatch_once(self) -> int:
-        """Dispatch as many pending tasks as capacity allows. Returns dispatch count."""
+        """Give every queued Run a supervisor, then queue more work if there is room.
+
+        Two producers now create Runs: the v0.1 task queue below, and the Sprint
+        Orchestrator above. Rather than have the orchestrator reach into the
+        scheduler, the scheduler reconciles: *any* QUEUED run without a live
+        supervisor gets one. That also covers a run queued by the API, or by a
+        future producer nobody has written yet.
+        """
         self._reap()
-        dispatched = 0
+        dispatched = await self._attach_orphans()
         while (await self._working_count()) < self.max_concurrent:
             task = await self.d.store.next_pending_task()
             if task is None:
@@ -110,6 +122,22 @@ class Scheduler:
             self._spawn(run.id)
             dispatched += 1
         return dispatched
+
+    async def _attach_orphans(self) -> int:
+        """Spawn supervisors for QUEUED runs nobody is supervising.
+
+        Capacity still applies: an orphan is work waiting to start, not work already
+        started, so it must not be allowed to blow past ``max_concurrent``.
+        """
+        attached = 0
+        for run in await self.d.store.list_runs(states=[RunState.QUEUED]):
+            if run.id in self._supervisors:
+                continue
+            if (await self._working_count()) >= self.max_concurrent:
+                break
+            self._spawn(run.id)
+            attached += 1
+        return attached
 
     async def adopt_all(self) -> int:
         """Rebuild supervisors for every in-flight run found in the store."""

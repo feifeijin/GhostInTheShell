@@ -77,12 +77,33 @@ def _state(value: Any, enum_cls, default):
 class FileScrumProvider:
     name = "file"
 
-    def __init__(self, project_path: str, relative_path: str = SPRINT_FILE) -> None:
-        self.project_path = Path(project_path)
-        self.path = self.project_path / relative_path
+    def __init__(self, project_path: str | None = None,
+                 relative_path: str = SPRINT_FILE) -> None:
+        """``project_path`` is optional so one instance can serve several projects.
+
+        The daemon builds providers by name, before it knows which projects exist,
+        and an enterprise tracker really is one instance for many repositories. The
+        file provider is per-repo by nature, so it learns its path from the
+        ``project_ref`` passed to ``get_active_sprint`` and remembers it for the
+        follow-up reads in the same tick.
+        """
+        self.relative_path = relative_path
+        self.project_path = Path(project_path) if project_path else None
+
+    @property
+    def path(self) -> Path:
+        if self.project_path is None:
+            raise ScrumProviderError(
+                "no project selected — call get_active_sprint(project_path) first",
+                fatal=True, error_class="scrum_unbound")
+        return self.project_path / self.relative_path
 
     # -- availability ------------------------------------------------------
     async def available(self) -> tuple[bool, str]:
+        if self.project_path is None:
+            # Nothing to check yet; the per-project read reports its own problems,
+            # with the path in the message, which is far more useful than a guess.
+            return True, "file provider (path resolved per project)"
         if not self.path.exists():
             return False, (f"no sprint file at {self.path} — create it (see docs) or "
                            f"choose a different scrum provider")
@@ -114,6 +135,12 @@ class FileScrumProvider:
 
     # -- reads -------------------------------------------------------------
     async def get_active_sprint(self, project_ref: str) -> SprintRef | None:
+        if project_ref:
+            self.project_path = Path(project_ref)
+        if not self.path.exists():
+            # A project with no sprint file simply has no sprint. That is an ordinary
+            # state — most repositories are not being run as sprints — not an error.
+            return None
         data = self._load()
         s = data.get("sprint") or {}
         state = _state(s.get("state"), SprintState, SprintState.ACTIVE)

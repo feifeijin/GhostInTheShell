@@ -6,16 +6,15 @@
 
 ## 📍 Where we are right now
 
-> **v0.2 in progress — Phases A–H done (8 / 11).** The loop, the boundary, and
-> the paperwork: `shellmate sprint report` writes a Demo Brief and a Retro Draft
-> from the event log, including how often it needed you and why.
-> Last verified: **332 tests green**, ruff clean
+> **v0.2 in progress — Phases A–I done (9 / 11).** A whole sprint now runs end to
+> end: `.shellmate/sprint.yaml` → three tasks → branches → developer → reviewer →
+> PRs → your merge button, surviving a quota wall and a daemon restart.
+> Last verified: **342 tests green** (two consecutive clean runs), ruff clean
 
 ## ▶️ Next action
 
-> **Phase I — Sprint acceptance test**: the definition of done. A whole sprint,
-> end to end, through the daemon, in both Solo and Team mode, surviving a quota
-> wall and a restart.
+> **Phase J — Docs + ADRs**: write ADRs 0003–0014, update ARCHITECTURE.md §10 and
+> §15 for what v0.2 actually became, and a "run a sprint" guide.
 >
 > Still outstanding for you, whenever convenient: `bash scripts/test-v02.sh publish`
 > (the live push+PR path has still never run for real).
@@ -35,7 +34,7 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | 3 | Real-world proof (ResumeSpyWeb) | ✅ | 2026-08-01 | run `b4f796c554`: 8 files, 403 insertions, merged |
 | 4 | v0.2 roadmap (Scrum, Human Boundary) | ✅ | 2026-08-02 | [PLAN-v0.2.md](PLAN-v0.2.md) |
 
-### v0.2 — Scrum Orchestration · 8 / 11 phases
+### v0.2 — Scrum Orchestration · 9 / 11 phases
 
 | Phase | What | Status | Date | Commit | Notes |
 |---|---|---|---|---|---|
@@ -46,8 +45,8 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | E | VcsProvider + PR feedback loop | ✅ | 2026-08-08 | `a5020df` | +32 tests. Merge is manual by default, refused in Team Mode, refused when no CI and no gates ran |
 | F | Sprint Orchestrator | ✅ | 2026-08-08 | `81ce702`+`015aea5` | +50 tests. Decisions are pure functions; the tick only persists them. A vanished task with a branch escalates, one without is dropped |
 | G | Human Boundary surfaces | ✅ | 2026-08-08 | `d9ac012` | +17 tests, two of them structural guards. `shellmate needs-me` list/show/resolve/cancel |
-| H | Sprint artifacts (Demo + Retro) | ✅ | 2026-08-08 | `pending` | +17 tests. Derived from events, never accumulated; written to the data dir, never into your repo |
-| I | Sprint acceptance test | ⬜ | | | **This is the definition of done** |
+| H | Sprint artifacts (Demo + Retro) | ✅ | 2026-08-08 | `ac14d34` | +17 tests. Derived from events, never accumulated; written to the data dir, never into your repo |
+| I | Sprint acceptance test | ✅ | 2026-08-08 | `pending` | **The definition of done.** +10 scenario tests; found 5 real bugs (see log) |
 | J | Docs + ADRs + verification | ⬜ | | | |
 | K | Azure DevOps enterprise validation | ⬜ | | | First real Sprint |
 
@@ -84,6 +83,7 @@ Newest first. One line per working session — what changed, and what it cost us
 
 | Date | What happened |
 |---|---|
+| 2026-08-08 | **Phase I done — and it earned its keep.** Wiring a real sprint end to end found **five genuine bugs** no unit test had reached: (1) Runs created by the orchestrator never got a supervisor — the Scheduler only spawned for tasks it dispatched itself, so it now reconciles *any* queued Run; (2) `Scheduler.stop()` never cleared `_stopping`, so a restarted scheduler silently did nothing forever; (3) the Supervisor published per-Run, opening a PR per subtask and per review round — publishing is per-Task now; (4) the Publisher force-pushed on first push whenever the caller named the branch; (5) the mock's scenario cursor was per-worktree, so a reviewer resumed from wherever the developer stopped. Also a design gap: reaching AWAITING_MERGE wasn't recorded as an intervention, which would have made every sprint report claim ShellMate needed nobody while every task sat waiting for a human. 342 tests |
 | 2026-08-08 | **Phase H done.** `sprint_report.py` derives every number from the event log rather than accumulating counters, so a metric can't drift from what happened and a wrong one can be recomputed. The §1.5 guarantee is pinned by a test that passes *no execution rows at all* — if someone stops emitting the two `human.intervention.*` events, the intervention rate silently becomes a lie and that test is what notices. Artifacts go to ShellMate's data dir, never into the user's repo (zero footprint). The retro says "observations, not conclusions — ShellMate was not in the room", because suggesting process changes to a team it isn't part of is the same overreach the Human Boundary exists to prevent. 332 tests |
 | 2026-08-08 | **Phase G done.** One object owns the boundary now — escalating used to be duplicated in two places, which is how a boundary quietly grows holes. Resolving returns to the *exact* state it left and carries the human's note into the next prompt marked authoritative; without that, "resume" means "walk into the same wall again". Two guards are structural rather than by example: Team Mode can never produce a MERGE action for any policy, and `VcsProvider` has no verb for posting a comment at all — the boundary is enforced by absence of capability, not by remembering. `shellmate needs-me` is named for what it means to you, not for what it is to the system. 315 tests |
 | 2026-08-08 | **Phase F done.** `sprint_plan.py` holds the decisions as pure functions, `orchestrator.py` only persists them — priority is re-read from the provider every tick, so a 3am reprioritisation takes effect immediately. Disappearance ≠ deletion: a vanished task with a branch escalates *with the branch name in the message*; one that produced nothing is dropped quietly. `task_coordinator.py` advances a Task from its Runs by recomputing from stored state rather than by callback, so a crash between "run finished" and "task updated" loses nothing. Two FSM edges were added under pressure from tests: working→READY (restart requeue) and IN_PR_REVIEW→DONE (a human merged while we polled). 298 tests |
