@@ -1,8 +1,15 @@
 # ShellMate v0.2 — Scrum Orchestration: Implementation Plan
 
-**Status:** plan for review · **Date:** 2026-08-02 · **Supersedes:** the "v0.2 = publish + API" line in ARCHITECTURE.md §10
+**Status:** plan for review · **Revised:** 2026-08-02 (product-direction revision)
 **Builds on:** [PLAN.md](PLAN.md) (v0.1, complete) · **Language:** Python ≥3.10, asyncio
 **Method unchanged:** small tasks, phase by phase, tests at every phase boundary, one git commit per phase.
+
+> **Revision note.** The phases, FSMs, reviewer design, VCS abstraction, tests and risk
+> analysis from the first draft are preserved. Two things changed materially, both forced
+> by product decisions: (a) ShellMate is **never the system of record** for Scrum entities —
+> §2 and Phase A are redesigned around a `ScrumProvider` port; (b) the **Human Boundary**
+> becomes a first-class architectural concept — new §1, extended escalation handling in the
+> Task FSM, and a new Phase K for Azure DevOps validation.
 
 ---
 
@@ -10,169 +17,298 @@
 
 Everything below exists to make this answerable with *yes*:
 
-> A human creates a Sprint, defines its Tasks and ordered Subtasks, presses Start, and
-> walks away. Multiple AI agents execute Tasks concurrently, review each other's work,
-> fix review findings, open PRs, respond to further review feedback, and the Sprint
-> finishes with a complete audit, notification and documentation trail.
+> A human defines a Sprint and its Tasks and ordered Subtasks **in their own tracker**,
+> presses Start, and walks away. Multiple AI agents execute Tasks concurrently, review each
+> other's work, fix review findings, open PRs, respond to further review feedback, and the
+> Sprint finishes with a complete audit, notification and documentation trail — pausing only
+> at genuine human boundaries.
 
-**v0.2 definition of done:** a Sprint containing ≥3 Tasks — one with ordered Subtasks,
-one that fails review twice before passing, one that receives PR feedback after opening —
-runs to completion unattended, produces merged-ready PRs, and generates a Demo Brief and
-Retrospective Draft. Crossing a quota window mid-Sprint must not break it.
+**v0.2 definition of done:** a Sprint containing ≥3 Tasks — one with ordered Subtasks, one
+that fails review twice before passing, one that receives PR feedback after opening — runs
+to completion unattended, produces merged-ready PRs, and generates a Demo Brief and
+Retrospective Draft. Crossing a quota window mid-Sprint must not break it. Every human
+intervention is recorded with a reason.
 
 ---
 
-## 1. What v0.1 already gives us (do not rebuild)
+## 1. Product Operating Model / Human Boundary
 
-v0.1 is the **Agent Control Plane**: the layer that makes one unit of agent work survive
-reality. Every item below is shipped, tested, and stays as-is.
+This section governs everything below it. Where an implementation decision conflicts with
+this section, this section wins.
 
-| Capability | Why it matters for Scrum |
-|---|---|
-| Run FSM + per-run Supervisor | Every Task execution, **and every review**, is a Run |
-| Quota detection, wait, auto-resume | A Sprint spanning days crosses many quota windows |
-| Checkpoints + ledger resume | A Sprint survives daemon restarts mid-Task |
-| Adoption on restart | The Sprint continues after a crash without human input |
-| git worktree isolation | Concurrent Tasks cannot corrupt each other |
-| Verification gates + bounded feedback | The objective backstop under subjective AI review |
-| Budgets, retry policy, fatal-error classification | Stops a Sprint burning a week of quota on one bad Task |
-| Append-only event log | **This is what Demo and Retro artifacts are generated from** |
-| SQLite/WAL store, event bus, notifications, CLI, REST/WS, Telegram | Unchanged; Sprint objects extend them |
-| Publishing: VcsProvider seam, push, PR from ledger | Already exists — v0.2 generalizes rather than starts it |
+### 1.1 What ShellMate is
 
-**Positioning:** v0.1 is the *runtime*. v0.2 is the *orchestration layer above it*. The
-Sprint Orchestrator decides **what** should run; the Scheduler and Supervisor remain the
-only things that know **how** to run it.
+ShellMate is an **execution and orchestration plane**. It is not an AI coding assistant, and
+it is not a project-management system.
 
 ```
-              Scrum Layer          ← NEW in v0.2
+Existing enterprise tracker   =  System of Record   (Sprint, Task, priority, acceptance criteria)
+ShellMate                     =  Execution / Orchestration Plane
+Agent runtime (v0.1)          =  Engineering execution
+```
+
+Coding-agent intelligence is not the differentiation. The differentiation is orchestrating
+agents inside real enterprise development workflows, and knowing exactly where to stop.
+
+### 1.2 The Human Boundary
+
+> **Human Boundary:** automate everything inside the engineering execution loop that does
+> not require human judgment or human-to-human collaboration.
+
+Inside the boundary — ShellMate automates:
+writing and modifying code · running tests and gates · local AI code review · fixing review
+findings · committing · pushing · opening and updating PRs · **reading** human review
+comments · analysing them and implementing the technical fix · **drafting** a reply for the
+human to send · tracking Sprint execution progress · preparing Demo and Retro material.
+
+At the boundary — ShellMate stops and escalates:
+a decision that belongs to a human · anything requiring human-to-human communication ·
+accepting or rejecting a teammate's request · clarifying an ambiguous requirement with
+another person · business or product judgment · authority to merge (default) · exhausted
+review or fix iterations.
+
+**ShellMate does not impersonate the developer.** It drafts; the human sends. Comments and
+PRs are attributed to automation, and a reply to a colleague is proposed, never posted as
+if it came from the person. This is a product commitment, not a configuration option.
+
+### 1.3 The two operating modes
+
+**Solo Mode — independent development.** The human owns the two ends: starting the work
+(spec, plan, Sprint/Task definition, priorities, acceptance criteria) and final validation
+(is the thing actually correct and complete). Everything between is as autonomous as
+possible:
+
+```
+Spec → Plan → Sprint → Task execution → Development → AI review → Fix
+     → Tests → PR → Merge → final human validation
+```
+
+*Long-term (not v0.2):* shrink even the final validation through automated verification,
+visual validation, and eventually controlled A/B testing.
+
+**Team Mode — human collaboration boundaries.** The same engineering automation, but every
+interaction with *another human* stops at the boundary. ShellMate reads a reviewer's
+comment, implements the technical fix, and drafts a response — then waits for the human to
+decide whether to accept the request, push back, or ask a clarifying question. After the
+human acts, ShellMate resumes.
+
+The mode is a per-project setting; it changes escalation policy, not the execution engine.
+
+| | Solo Mode | Team Mode |
+|---|---|---|
+| Local AI review loop | automatic | automatic |
+| Technical fix from PR feedback | automatic | automatic |
+| Replying to a human reviewer | may post | **drafts only — human sends** |
+| Ambiguous requirement | escalate to the owner | escalate; never guess |
+| Merge | opt-in auto-merge | manual (default), never auto |
+
+### 1.4 Escalation is a first-class concept
+
+Stopping correctly is a feature, so it needs structure. Every escalation records a
+**reason code**:
+
+`needs_human_decision` · `needs_human_to_human_communication` · `ambiguous_requirement` ·
+`review_iterations_exhausted` · `pr_iterations_exhausted` · `merge_authority` ·
+`policy_block` · `unrecoverable_error`
+
+Each is an event (`human.intervention.required` → `human.intervention.resolved`), which is
+what makes §1.5 measurable later.
+
+### 1.5 The real benchmark
+
+The benchmark is **not** lines of code written. It is:
+
+> How much human intervention did a real Sprint require?
+
+Future KPI: **Human Intervention Rate = human interventions / total executable workflow
+units.**
+
+v0.2 does **not** build a metrics system. It only guarantees the event log and Retro
+artifact retain enough to compute these later: intervention count and reason, engineering
+execution time, review iterations, PR rework iterations, quota consumption and wait time,
+blocked/escalated tasks, and the share of work completed without intervention.
+
+### 1.6 Why Scrum, and only Scrum, in v0.2
+
+Scrum is the first management model supported because it is common, well-defined, and gives
+a real environment to test in — not because ShellMate is committed to Scrum forever. Scrum
+is the initial product boundary, not the final methodology.
+
+---
+
+## 2. Architecture: ShellMate owns execution, never the work items
+
+**Hard constraint.** ShellMate must never become the system of record for Scrum entities.
+Sprint, Task, Subtask, priority, dependencies, acceptance criteria and business decisions
+live in the external provider. ShellMate reads them through an adapter and orchestrates
+their execution.
+
+This forced a redesign of the first draft, which had `sprints` and `subtasks` tables. Those
+are gone.
+
+### 2.1 The split
+
+```
+EXTERNAL (system of record)          SHELLMATE (execution plane)
+─────────────────────────────        ──────────────────────────────
+Sprint, goal, dates          ──read──▶  SprintExecution   (session over an external sprint)
+Task, priority, criteria     ──read──▶  TaskExecution     (FSM, branch, worktree, PR, iterations)
+Subtask, order               ──read──▶  (drives execution order only)
+                             ◀─status─  optional write-back: state, PR link, comment
+```
+
+ShellMate persists **execution records keyed by external identity**, never the work items
+themselves. If the tracker is the truth about *what* to build, ShellMate is the truth about
+*what happened when we tried*.
+
+### 2.2 `ScrumProvider` port (new)
+
+```
+ScrumProvider
+ ├── available()                                  → (bool, reason)
+ ├── get_active_sprint(project_ref)               → SprintRef   (id, name, goal, dates, state)
+ ├── list_tasks(sprint_ref)                       → [TaskRef]   (id, title, description,
+ │                                                               acceptance_criteria, priority,
+ │                                                               state, assignee, url)
+ ├── list_subtasks(task_ref)                      → [SubtaskRef] (id, order, title, description)
+ └── report_status(task_ref, status, note, links) → None        ← OPTIONAL, opt-in, execution
+                                                                   status only — never authoring
+```
+
+`report_status` is the only write, it is opt-in per project, and it may only report
+execution facts ("in progress", "PR opened: <url>", "blocked: awaiting decision"). It may
+never create, rename, reprioritise, decompose or close a work item on its own authority.
+
+**Read models are value objects, not entities.** `SprintRef`, `TaskRef`, `SubtaskRef` are
+frozen dataclasses fetched per tick and cached briefly. They are never migrated, never
+edited, and never the source of truth in ShellMate's database.
+
+### 2.3 Providers in v0.2
+
+| Provider | Purpose | Phase |
+|---|---|---|
+| `FileScrumProvider` | Solo Mode + all automated testing. Reads a human-authored `.shellmate/sprint.yaml` from the project repo. ShellMate **never writes it** — the file (version-controlled, human-edited) is the system of record. | A |
+| `AzureDevOpsScrumProvider` | The first real-world validation environment: enterprise/private ADO where work items, repos, PRs and reviews already live. | K |
+| `AzureDevOpsVcsProvider` | ADO Repos + PRs, alongside the existing GitHub provider. | K |
+
+Deliberately **not** in v0.2: Jira, GitHub Projects, Linear, GitLab boards. One local
+provider for development plus one real enterprise provider is the right amount of
+generalization to prove the port without inventing requirements.
+
+### 2.4 What ShellMate persists
+
+**`SprintExecution`** — `id`, `project_id`, `provider`, `external_sprint_id`, `state`
+(execution session state), `started_at`, `closed_at`, `max_concurrent_tasks`, `budget`,
+`mode` (`solo` | `team`).
+
+**`TaskExecution`** — `id`, `sprint_execution_id`, `provider`, `external_task_id`,
+`external_url`, `state` (Task FSM), `branch`, `worktree_path`, `pr_url`,
+`current_subtask_order`, `review_iterations`, `pr_review_iterations`,
+`escalation_reason`, `escalated_at`, `resolved_at`.
+
+**`ReviewCycle`** — `id`, `task_execution_id`, `iteration`, `kind` (`local` | `pr`),
+`reviewer_run_id`, `verdict`, `summary`, `created_at`.
+
+**`Finding`** — `id`, `review_cycle_id`, `severity` (`blocking` | `advisory`), `file`,
+`line`, `message`, `source` (`ai_review` | `human_review` | `ci` | `gate`).
+
+**`Run`** (v0.1, extended) — adds `role`, `task_execution_id`, `external_subtask_id`,
+`review_cycle_id`. No new Run states.
+
+Every one of these is execution bookkeeping. None is a Scrum entity.
+
+### 2.5 Layering
+
+```
+        External tracker (system of record)
+                  │  ScrumProvider (read; opt-in status write-back)
+              Scrum Layer
                   │
-          Sprint Orchestrator      ← NEW
+          Sprint Orchestrator        ← NEW
                   │
-           Task Coordinator        ← NEW (review/fix loops, PR loop)
+          Task Coordinator           ← NEW (review/fix loops, PR loop, escalation)
                   │
-            Run Scheduler          ← v0.1, modified: takes work from the orchestrator
+            Run Scheduler            ← v0.1, modified: executes what the orchestrator dispatches
                   │
-             Supervisor            ← v0.1, unchanged
+             Supervisor              ← v0.1, unchanged
                   │
-            Agent Adapter          ← v0.1, unchanged (roles are prompt-level, not adapter-level)
+            Agent Adapter            ← v0.1, unchanged (roles are prompt-level)
                   │
            Claude / Mock / …
 ```
 
-### 1.1 Version-numbering correction (read this)
+### 2.6 Simplifying decisions (each an ADR)
 
-What shipped as "v0.2 — publish + REST API" is folded into the foundation and renumbered
-**v0.1.5**. It is not lost and not redone: the `VcsProvider` port, GitHub adapter,
-`PUBLISHING` state and REST API become inputs to this plan. ARCHITECTURE.md §10 is updated
-accordingly in Phase J. Calling two different things "v0.2" would be the kind of ambiguity
-that costs a week later.
-
----
-
-## 2. Domain model
-
-Minimum viable Scrum. Not a Jira replacement — v0.3+ integrates with real trackers.
-
-```
-Project
-  └── Sprint            (goal, dates, state)
-       └── Task         (human-created, human-prioritised)
-            └── Subtask (human-ordered; optional)
-                 └── Run  (role=developer | reviewer)   ← v0.1 object, extended
-                      ├── Events
-                      └── Checkpoints
-```
-
-### 2.1 New entities
-
-**`Sprint`** — `id`, `project_id`, `name`, `goal`, `state`, `started_at`, `ends_at`,
-`closed_at`, `max_concurrent_tasks`, `budget` (Sprint-wide cost/token ceiling).
-
-**`Task`** (extends v0.1 `Task`) — adds `sprint_id`, `state` (new Task FSM), `priority`
-(already present), `acceptance_criteria`, `branch`, `worktree_path`, `pr_url`,
-`review_iterations`, `pr_review_iterations`, `blocked_reason`.
-
-**`Subtask`** — `id`, `task_id`, `order` (int, human-defined), `title`, `prompt`, `state`,
-`created_at`. **Ordering is authoritative and never inferred.**
-
-**`ReviewCycle`** — `id`, `task_id`, `iteration`, `kind` (`local` | `pr`), `reviewer_run_id`,
-`verdict` (`approved` | `changes_requested` | `error`), `blocking_findings`,
-`nonblocking_findings`, `summary`, `created_at`.
-
-**`Finding`** — `id`, `review_cycle_id`, `severity` (`blocking` | `advisory`), `file`,
-`line`, `message`. Stored structured so the Retro can aggregate them.
-
-**`AgentRole`** — enum: `developer`, `reviewer`. Roles are a **prompt-composition and
-policy concern**, not a new adapter type: a Reviewer is a Claude Code run with a different
-system prompt, a different output contract, and read-mostly permissions.
-
-### 2.2 Simplifying decisions (each becomes an ADR)
-
-- **Implicit single Subtask.** A Task without Subtasks is treated as having exactly one
-  implicit Subtask covering the whole Task. Every code path handles one shape.
-- **A review is a Run.** Reviewer work reuses the entire control plane — quota waiting,
-  checkpoints, adoption, budgets — for free. No parallel execution mechanism.
-- **Branch and worktree belong to the Task, not the Run.** All Subtasks, review fixes and
-  PR fixes for a Task commit to one branch and produce one PR. *This is the largest change
-  to existing code* and is scheduled early (Phase B) because everything else depends on it.
-- **No AI task creation.** Sprint, Task, Subtask, order and priority are human-authored.
-  The orchestrator may only *select and execute*. Enforced by having no code path that
-  writes Tasks other than human-facing CLI/API endpoints.
+- **Implicit single Subtask.** A Task with no Subtasks is treated as having exactly one
+  implicit Subtask covering the whole Task. One shape everywhere.
+- **A review is a Run.** Reviewer work reuses quota waiting, checkpoints, adoption and
+  budgets for free.
+- **Branch and worktree belong to the Task execution, not the Run.** All Subtasks, review
+  fixes and PR fixes for one Task commit to one branch and produce one PR. *Largest change
+  to existing code*, scheduled early (Phase B).
+- **No AI task creation** — see §1.2. Enforced structurally: there is no ShellMate table to
+  create a Task in.
 
 ---
 
 ## 3. State machines
 
-### 3.1 Sprint FSM
+### 3.1 Sprint execution FSM
+
+ShellMate does **not** own sprint status — that is the tracker's. This models ShellMate's
+*execution session* over an external sprint:
 
 ```
-PLANNING ──start──> ACTIVE ──all tasks terminal──> REPORTING ──> CLOSED
-              │                                        │
-              └────────── cancel ───────────────────> CANCELLED
-ACTIVE ──human pause──> PAUSED ──resume──> ACTIVE
+IDLE ──human starts──> ACTIVE ──all tasks terminal or sprint ends──> REPORTING ──> CLOSED
+ ACTIVE ──human pause──> PAUSED ──resume──> ACTIVE
+ ACTIVE ──human stop──> CLOSED
 ```
 
-`REPORTING` exists so Demo/Retro generation is a real state with its own failure handling,
-not a side effect of closing.
+`REPORTING` exists so Demo/Retro generation is a real state with its own failure handling.
 
-### 3.2 Task FSM (the heart of v0.2)
+### 3.2 Task execution FSM (the heart of v0.2)
+
+Unchanged from the first draft except that it is keyed to an external task id, and
+escalation carries a reason code (§1.4).
 
 ```
-BACKLOG ──sprint starts, deps satisfied──> READY
-   READY ──orchestrator dispatches──> IN_PROGRESS      (developer Run)
-   IN_PROGRESS ──subtasks remain──> IN_PROGRESS        (next ordered Subtask)
-   IN_PROGRESS ──work done, gates pass──> IN_REVIEW    (reviewer Run)
+DISCOVERED ──ready (priority, criteria present)──> READY
+   READY ──orchestrator dispatches──> IN_PROGRESS            (developer Run)
+   IN_PROGRESS ──subtasks remain──> IN_PROGRESS              (next ordered Subtask)
+   IN_PROGRESS ──work done, gates pass──> IN_REVIEW          (reviewer Run)
    IN_REVIEW ──changes_requested, iterations left──> REWORK
-   REWORK ──developer Run──> IN_REVIEW                 ← LOOP 1 (bounded)
+   REWORK ──developer Run──> IN_REVIEW                       ← LOOP 1 (bounded)
    IN_REVIEW ──approved──> PUBLISHING
-   IN_REVIEW ──iterations exhausted──> NEEDS_HUMAN
+   IN_REVIEW ──iterations exhausted──> NEEDS_HUMAN(review_iterations_exhausted)
    PUBLISHING ──push + PR open──> IN_PR_REVIEW
-   IN_PR_REVIEW ──changes requested (human or bot)──> PR_REWORK
-   PR_REWORK ──developer Run + push──> IN_PR_REVIEW    ← LOOP 2 (bounded)
-   IN_PR_REVIEW ──approved──> MERGING | AWAITING_MERGE
-   MERGING ──merged──> DONE
+   IN_PR_REVIEW ──technical change requested──> PR_REWORK
+   PR_REWORK ──developer Run + push──> IN_PR_REVIEW           ← LOOP 2 (bounded)
+   IN_PR_REVIEW ──needs a human reply/decision──> NEEDS_HUMAN(needs_human_to_human_communication)
+   IN_PR_REVIEW ──approved──> AWAITING_MERGE | MERGING
    AWAITING_MERGE ──human merges──> DONE
-   any ──unrecoverable──> BLOCKED / NEEDS_HUMAN
+   MERGING ──merged──> DONE                                   (auto-merge, opt-in, Solo Mode only)
+   NEEDS_HUMAN ──human resolves──> (returns to the state it left)
+   any ──unrecoverable──> BLOCKED
    any ──human──> CANCELLED
 ```
 
-Both loops are explicit, both bounded, both escalate to a human rather than spinning.
-`AWAITING_MERGE` vs `MERGING` is the `merge_policy` switch (§6.3).
+Both loops explicit, both bounded, both escalate rather than spin. `NEEDS_HUMAN` is a
+**wait state**: like `WAITING_QUOTA` it must not hold a concurrency slot, and it is where
+the Human Boundary is enforced in code.
 
 ### 3.3 Run FSM
 
-**Unchanged.** Runs gain `role`, `subtask_id`, `review_cycle_id` fields — no new states.
-This is the point of the layering: the reliability machinery doesn't know Scrum exists.
+**Unchanged.** That is the point of the layering: the reliability machinery does not know
+Scrum exists.
 
 ---
 
 ## 4. Reviewer Agent design
 
-The hardest correctness problem in v0.2. Three concrete decisions:
+*(unchanged from the first draft)*
 
 **Structured verdict, not prose.** The reviewer writes `.shellmate/REVIEW.json` in the
-worktree (excluded from commits like all `.shellmate/` metadata):
+worktree (excluded from commits, like all `.shellmate/` metadata):
 
 ```json
 {
@@ -187,108 +323,124 @@ worktree (excluded from commits like all `.shellmate/` metadata):
 }
 ```
 
-Missing or unparseable file → `verdict = error`, treated as a failed review iteration, not
-as an approval. **Never fail open.**
+Missing or unparseable → `verdict = error`, counted as a failed iteration. **Never fail
+open.**
 
-**Only blocking findings force rework.** Advisory findings are recorded, surfaced in the
-PR body and the Retro, and do not cost an iteration. Without this split, review loops
-never converge on style nits.
+**Only blocking findings force rework.** Advisory findings are recorded, surfaced in the PR
+body and the Retro, and cost no iteration — otherwise loops never converge on style nits.
 
-**Rubber-stamping is a real risk.** The same model reviewing its own work will approve too
-readily. Mitigations, in order of strength: the objective gates still run and cannot be
-talked around; the reviewer gets a *fresh session with no developer context* (only the diff,
-the Task goal and acceptance criteria); the reviewer may use a different model
-(`reviewer_model` config); and human PR review remains the default final approval. We should
-measure this — the Retro reports approval rate per iteration, so a reviewer that approves
-100% on iteration 1 is visible.
+**Rubber-stamping is a real risk.** Mitigations in strength order: objective gates that
+cannot be talked around; a reviewer session with *no developer context* (diff + task goal +
+acceptance criteria only); optional different `reviewer_model`; human PR review as final
+approval. The Retro reports approval-rate-by-iteration, so a reviewer approving 100% first
+time is visible rather than assumed away.
 
-**Bounds:** `max_review_iterations` (default 3) and `max_pr_review_iterations` (default 2),
-per Task, plus the Sprint budget as a global ceiling.
+**Bounds:** `max_review_iterations` (default 3), `max_pr_review_iterations` (default 2), per
+Task, plus the Sprint budget as a global ceiling.
 
 ---
 
-## 5. VcsProvider generalization
+## 5. VcsProvider
 
-v0.1.5 shipped a GitHub-shaped port. v0.2 widens it to the conceptual surface, keeping all
-provider specifics in adapters:
+*(unchanged, with ADO added in Phase K)*
 
 ```
 VcsProvider
- ├── available()                      → (bool, reason)
+ ├── available()                                   → (bool, reason)
  ├── push(branch, remote, force)
- ├── open_or_update_pr(head, base, title, body)   → PullRequest
- ├── pr_status(head)                  → state, checks, mergeable
- ├── pr_reviews(head)                 → [ReviewComment]   ← NEW: ingest human/bot feedback
- └── merge(head, method)              → MergeResult       ← NEW: opt-in
+ ├── open_or_update_pr(head, base, title, body)    → PullRequest
+ ├── pr_status(head)                               → state, checks, mergeable
+ ├── pr_reviews(head)                              → [ReviewComment]   ← NEW
+ └── merge(head, method)                           → MergeResult       ← NEW, opt-in
 ```
 
-`GitHubProvider` (exists, extend) → `GitLabProvider`, `BitbucketProvider` are v0.3. The
-core domain must not import anything provider-specific; the contract test suite is the
-enforcement mechanism, exactly as with `AgentAdapter`.
+`GitHubProvider` exists (v0.1.5) and is extended. `AzureDevOpsVcsProvider` arrives in
+Phase K. The core domain imports nothing provider-specific; the contract test suite enforces
+it, exactly as with `AgentAdapter`.
 
 **Ingesting PR feedback** is the piece with no v0.1 analogue: poll `pr_reviews`, convert
-unresolved comments into `Finding`s, and feed them to a developer Run as `PR_REWORK`. This
-is also where CI status lands (§6.4).
+unresolved comments into `Finding`s with `source=human_review`, and classify them (§6.5)
+before deciding between an automatic fix and an escalation.
 
 ---
 
 ## 6. Sprint Orchestrator
 
-A reconciliation loop at the Sprint level — deliberately the same pattern as the Supervisor,
-one layer up. It **never** talks to agents; it decides what is ready and hands work to the
-existing Scheduler.
+A reconciliation loop at Sprint level — the same pattern as the Supervisor, one layer up. It
+never talks to agents; it decides what is ready and hands work to the existing Scheduler.
 
 ### 6.1 Each tick
 
-1. Load the active Sprint (one per project in v0.2).
-2. Compute ready Tasks: `state == READY`, priority order, human-defined only.
-3. Respect Subtask `order` — a Task advances one Subtask at a time.
-4. Start Tasks up to `sprint.max_concurrent_tasks` and the project's run concurrency.
-5. Advance Tasks whose Runs reached terminal states (drive the Task FSM).
-6. Poll PR state for Tasks in `IN_PR_REVIEW`.
-7. Update Sprint progress; emit events.
-8. When all Tasks are terminal → `REPORTING`.
+1. Fetch the active Sprint and its Tasks **from the `ScrumProvider`** (not from a local table).
+2. Reconcile: create a `TaskExecution` for any external Task lacking one; drop executions
+   whose Task disappeared or left the sprint.
+3. Compute ready Tasks: acceptance criteria present, provider state eligible, **human-defined
+   priority order**. No dependency inference.
+4. Respect Subtask `order` — one Subtask at a time per Task.
+5. Dispatch up to `max_concurrent_tasks` and the project's run concurrency.
+6. Advance Task FSMs from Run outcomes.
+7. Poll PR state and reviews for Tasks in `IN_PR_REVIEW`.
+8. Optionally `report_status` back to the tracker.
+9. Update progress, emit events; when all Tasks are terminal → `REPORTING`.
 
-### 6.2 Concurrency and quota — the sharpest new risk
+### 6.2 The tracker can change under us
 
-Three parallel Tasks burn quota three times faster, and the quota wall then stalls the whole
-Sprint at once. Mitigations in v0.2: `max_concurrent_tasks` (default **2**, not unlimited);
-a Sprint-level budget that pauses dispatch rather than failing Tasks; and quota-aware
-dispatch — do not *start* a new Task when the tracker predicts the window is nearly spent,
-because a half-done Task is more expensive than an unstarted one.
+Because ShellMate is not the system of record, a human may reprioritise, edit or remove a
+Task mid-Sprint. The orchestrator must treat provider state as authoritative on every tick:
+re-read priority, and stop dispatching a Task that has been removed. A Task already
+`IN_PROGRESS` when it disappears is **paused and escalated**, never silently killed — the
+work exists on a branch and a human should decide.
 
-### 6.3 Merge policy
+### 6.3 Concurrency and quota — the sharpest new risk
 
-`merge_policy = manual | auto_on_approval`, default **manual**. Default v0.2 behaviour is
-`AWAITING_MERGE`: ShellMate opens the PR, responds to feedback, and stops. Auto-merge is
-opt-in per project and additionally requires CI green and no unresolved blocking findings.
-Shipping auto-merge as the default would be the fastest way to lose a user's trust
-permanently.
+Three parallel Tasks burn quota three times faster, and the wall then stalls the whole
+Sprint at once. Mitigations: `max_concurrent_tasks` default **2**; a Sprint-level budget
+that pauses dispatch rather than failing Tasks; quota-aware dispatch that will not *start* a
+new Task when the window is nearly spent, because a half-done Task costs more than an
+unstarted one.
 
-### 6.4 CI
+### 6.4 Merge policy
 
-CI status is read through `pr_status`. A red build produces `Finding`s the same way a human
-review comment does, so **one mechanism handles gates, AI review, human review and CI**.
+`merge_policy = manual | auto_on_approval`, default **manual** → `AWAITING_MERGE`. Auto-merge
+is opt-in, requires green CI and no unresolved blocking findings, and is **Solo Mode only** —
+in Team Mode merge authority is a human boundary by definition.
+
+### 6.5 Classifying PR feedback (Team Mode's core logic)
+
+Each unresolved review comment is classified:
+
+- **Technical and unambiguous** ("this leaks a handle", "missing null check") → automatic
+  `PR_REWORK`, fix, push, and a drafted reply.
+- **Requires a decision or a conversation** ("why did you choose this approach?", "please
+  align with the auth team", "can you split this PR?") → `NEEDS_HUMAN` with reason
+  `needs_human_to_human_communication`, with a **drafted** response the human can edit and
+  send.
+- **Ambiguous** → escalate. Guessing here is the failure mode that destroys trust.
+
+In Solo Mode the same classifier runs but the second category collapses into the first,
+since there is no other human to consult.
+
+### 6.6 CI
+
+CI status is read through `pr_status`. A red build produces `Finding`s exactly like a review
+comment, so **one mechanism handles gates, AI review, human review and CI**.
 
 ---
 
 ## 7. Sprint artifacts
 
-Both are generated **from the event log** — the payoff for v0.1's append-only design. No new
-tracking data is required.
+Generated **from the event log** — the payoff for v0.1's append-only design. They are
+preparation material for human meetings; ShellMate does not run the Demo or the Retro.
 
 **Demo Brief** (`docs/sprints/<sprint>/DEMO.md`): Sprint Goal; completed vs incomplete
-Tasks; per-Task one-line change summary and PR link; suggested demo sequence following Task
-order; known limitations (advisory findings, `NEEDS_HUMAN` Tasks); metrics (Tasks done,
-PRs merged, files changed).
+Tasks with tracker links; per-Task change summary and PR link; suggested demo sequence in
+Task order; known limitations (advisory findings, escalated Tasks); metrics.
 
-**Retrospective Draft** (`docs/sprints/<sprint>/RETRO.md`): completed vs incomplete;
-blocked Tasks with reasons; failed Runs and retry counts; review iteration histogram;
-quota interruptions and total wait time; most common finding categories; bottleneck analysis
-(where wall-clock actually went); suggested process improvements, clearly marked as
-suggestions.
-
-Both are drafts for a human meeting. ShellMate does not run the Demo or the Retro.
+**Retrospective Draft** (`docs/sprints/<sprint>/RETRO.md`): completed vs incomplete; blocked
+and escalated Tasks **with reason codes**; failed Runs and retry counts; review-iteration
+histogram and approval-rate-by-iteration; quota interruptions and total wait time;
+**human intervention count, reasons, and share of Tasks completed with zero intervention**
+(§1.5); bottleneck analysis; suggested process improvements, clearly marked as suggestions.
 
 ---
 
@@ -296,99 +448,120 @@ Both are drafts for a human meeting. ShellMate does not run the Demo or the Retr
 
 | Component | Action | Note |
 |---|---|---|
-| `core/fsm.py` | **Extend** | Add Task and Sprint FSMs alongside the Run FSM |
-| `core/models.py` | **Extend** | Sprint, Subtask, ReviewCycle, Finding, AgentRole; Task/Run fields |
-| `core/ports.py` | **Extend** | `VcsProvider` widened; `ReviewVerdict` type |
-| `adapters/store/sqlite.py` | **Extend** | Migration `0003_scrum.sql`; new repositories |
-| `services/workspace.py` | **Modify** | Worktree lifetime moves Run → Task (**highest-risk change**) |
-| `services/supervisor.py` | **Modify** | Accept `role`; emit run outcome for the Task FSM; reuse everything else |
-| `services/scheduler.py` | **Modify** | Stop pulling `PENDING` tasks globally; execute what the orchestrator dispatches |
-| `services/publish.py` | **Modify** | Publish per Task; PR body includes review history |
+| `core/fsm.py` | **Extend** | Task-execution and Sprint-execution FSMs beside the Run FSM |
+| `core/models.py` | **Extend** | `SprintExecution`, `TaskExecution`, `ReviewCycle`, `Finding`, `AgentRole`; Run fields. **No Sprint/Task/Subtask entities** |
+| `core/ports.py` | **Extend** | `ScrumProvider` (new); `VcsProvider` widened; `ReviewVerdict`; escalation reasons |
+| `adapters/scrum/file.py` | **NEW** | Solo Mode + test provider; reads human-authored YAML, never writes |
+| `adapters/scrum/azure_devops.py` | **NEW (Phase K)** | Enterprise validation target |
 | `adapters/vcs/github.py` | **Extend** | `pr_reviews`, `merge` |
-| `services/orchestrator.py` | **NEW** | Sprint reconciliation loop |
-| `services/task_coordinator.py` | **NEW** | Task FSM driver; both review loops |
+| `adapters/vcs/azure_devops.py` | **NEW (Phase K)** | ADO Repos + PRs |
+| `adapters/store/sqlite.py` | **Extend** | Migration `0003_execution.sql` — execution records keyed by external id |
+| `services/workspace.py` | **Modify** | Worktree lifetime Run → TaskExecution (**highest-risk change**) |
+| `services/supervisor.py` | **Modify** | Accept `role`; report outcome to the Task FSM; otherwise unchanged |
+| `services/scheduler.py` | **Modify** | Stop pulling `PENDING` tasks globally; execute what the orchestrator dispatches |
+| `services/publish.py` | **Modify** | Publish per TaskExecution; PR body includes review history |
+| `services/orchestrator.py` | **NEW** | Sprint reconciliation over provider state |
+| `services/task_coordinator.py` | **NEW** | Task FSM driver; both review loops; escalation |
 | `services/review.py` | **NEW** | Verdict parsing, finding classification, iteration bounds |
+| `services/feedback.py` | **NEW** | PR comment classification (§6.5) and reply drafting |
+| `services/escalation.py` | **NEW** | Human Boundary: reason codes, notify, resume-after-resolution |
 | `services/roles.py` | **NEW** | Role → system prompt, permission mode, output contract |
 | `services/sprint_report.py` | **NEW** | Demo Brief + Retro Draft from the event log |
-| `cli/`, `api/` | **Extend** | sprint/task/subtask verbs and endpoints |
-| Everything else | **Unchanged** | bus, store core, checkpointer, ledger, quota, gates, notify, channels, adapters |
+| `cli/`, `api/` | **Extend** | sprint-execution verbs, escalation inbox, resume |
+| Everything else | **Unchanged** | bus, store core, checkpointer, ledger, quota, gates, notify, channels, agent adapters |
 
 ---
 
 ## 9. Phased plan
 
-Each phase: small tasks, tests at the boundary, one commit. Phases B and D carry the risk;
-they are scheduled early and get the heaviest tests.
+Each phase: small tasks, tests at the boundary, one commit. Phases B and D carry the
+technical risk; Phase K carries the reality risk.
 
-### Phase A — Scrum domain and persistence
-- [ ] A1 `core/models.py`: `Sprint`, `Subtask`, `ReviewCycle`, `Finding`, `AgentRole`; extend `Task`, `Run`
-- [ ] A2 `core/fsm.py`: `TASK_TRANSITIONS`, `SPRINT_TRANSITIONS`, guards, terminal/wait sets
-- [ ] A3 Migration `0003_scrum.sql`; store repositories for the new entities
-- [ ] A4 Events: `sprint.*`, `task.*`, `review.*`, `pr.*` added to the taxonomy (additive only)
-- [ ] **Tests:** every legal/illegal Task and Sprint transition; round-trip persistence; implicit-single-Subtask normalisation; migration idempotency on a populated v0.1 database
+### Phase A — Provider port, execution store, FSMs *(redesigned)*
+- [ ] A1 `core/ports.py`: `ScrumProvider` protocol + `SprintRef`/`TaskRef`/`SubtaskRef` value objects
+- [ ] A2 `core/models.py`: `SprintExecution`, `TaskExecution`, `ReviewCycle`, `Finding`, `AgentRole`, escalation reasons; extend `Run`
+- [ ] A3 `core/fsm.py`: task-execution and sprint-execution transition tables and guards
+- [ ] A4 Migration `0003_execution.sql` — execution records keyed by `(provider, external_id)`; unique constraint prevents duplicate executions
+- [ ] A5 `adapters/scrum/file.py`: read `.shellmate/sprint.yaml`; validation errors are actionable; **write path does not exist**
+- [ ] A6 Event taxonomy: `sprint.*`, `task.*`, `review.*`, `pr.*`, `human.intervention.*` (additive only)
+- [ ] **Tests:** every legal/illegal task and sprint transition; execution records round-trip; implicit-single-Subtask normalisation; provider contract suite (file provider); a test asserting **no code path writes Scrum entities**; migration idempotency on a populated v0.1.5 database
 
-### Phase B — Task-owned branch and worktree (highest risk)
-- [ ] B1 Move worktree/branch creation from Supervisor(Run) to Task lifecycle
+### Phase B — Task-owned branch and worktree *(unchanged, highest technical risk)*
+- [ ] B1 Move worktree/branch creation from Supervisor(Run) to TaskExecution lifecycle
 - [ ] B2 Multiple sequential Runs share one Task worktree; adoption still works
-- [ ] B3 Branch naming from Task, not Run: `agent/<sprint>/<task-slug>`
-- [ ] B4 Concurrency guard: one active Run per Task, N Tasks in parallel
+- [ ] B3 Branch naming from the external task: `agent/<sprint>/<task-id>-<slug>`
+- [ ] B4 Concurrency guard: one active Run per TaskExecution, N Tasks in parallel
 - [ ] **Tests:** three Runs on one Task produce one branch; two Tasks never share a worktree; kill mid-Task and adopt; the v0.1 single-task path still passes unchanged
 
-### Phase C — Roles and the Developer agent
+### Phase C — Roles and the Developer agent *(unchanged)*
 - [ ] C1 `services/roles.py`: role → system prompt, permission mode, output contract
-- [ ] C2 Developer role executes one ordered Subtask at a time, ledger per Task
-- [ ] C3 Task FSM advances through Subtasks in `order`
-- [ ] **Tests:** subtask order respected under shuffled insertion; a Task with no Subtasks behaves exactly as v0.1; developer prompt includes acceptance criteria
+- [ ] C2 Developer role executes one ordered Subtask at a time; ledger per TaskExecution
+- [ ] C3 Task FSM advances through Subtasks in provider-defined `order`
+- [ ] **Tests:** subtask order respected under shuffled provider responses; a Task with no Subtasks behaves exactly as v0.1; developer prompt carries acceptance criteria
 
-### Phase D — Reviewer agent and bounded local review loop
+### Phase D — Reviewer agent and bounded local review loop *(unchanged)*
 - [ ] D1 Reviewer role: fresh session, diff + goal + criteria, read-mostly permissions
 - [ ] D2 `.shellmate/REVIEW.json` contract; `services/review.py` parser; malformed → `error`, never approval
-- [ ] D3 Blocking vs advisory classification; only blocking triggers `REWORK`
-- [ ] D4 Iteration bounds → `NEEDS_HUMAN` with a notification on exhaustion
+- [ ] D3 Blocking vs advisory; only blocking triggers `REWORK`
+- [ ] D4 Iteration bounds → `NEEDS_HUMAN(review_iterations_exhausted)` + notification
 - [ ] D5 `MockAgent` review scenarios (approve / request changes / malformed / crash)
-- [ ] **Tests:** approve-first-time; two rework rounds then approve; exhaustion escalates and does not loop; malformed verdict never approves; advisory-only findings do not cost an iteration
+- [ ] **Tests:** approve first time; two rework rounds then approve; exhaustion escalates and does not loop; malformed never approves; advisory-only costs no iteration
 
-### Phase E — VcsProvider generalization and the PR loop
+### Phase E — VcsProvider generalization and the PR loop *(unchanged)*
 - [ ] E1 Widen the port: `pr_reviews`, `merge`, richer `pr_status`
-- [ ] E2 GitHub adapter implements them; contract test suite for providers
+- [ ] E2 GitHub adapter implements them; provider contract test suite
 - [ ] E3 Ingest PR comments and CI failures as `Finding`s → `PR_REWORK`
 - [ ] E4 `merge_policy`; default `manual` → `AWAITING_MERGE`
 - [ ] **Tests:** fake provider drives request-changes → fix → push → approve; CI-red becomes findings; auto-merge refuses on red CI or unresolved blocking findings; idempotent re-push updates one PR
 
-### Phase F — Sprint Orchestrator
-- [ ] F1 `services/orchestrator.py` reconciliation tick
+### Phase F — Sprint Orchestrator *(modified: reads provider state)*
+- [ ] F1 `services/orchestrator.py` reconciliation tick over `ScrumProvider`
 - [ ] F2 Ready-task discovery honouring human priority; no dependency inference
 - [ ] F3 Concurrency + Sprint budget + quota-aware dispatch
 - [ ] F4 Task lifecycle advancement from Run outcomes
-- [ ] F5 Adoption: rebuild Sprint state after daemon restart
-- [ ] **Tests:** priority ordering; parallel dispatch to the cap; budget pause; a quota wall mid-Sprint pauses rather than fails; restart mid-Sprint resumes every in-flight Task
+- [ ] F5 Provider drift: reprioritised, edited or removed Tasks handled per §6.2
+- [ ] F6 Adoption: rebuild sprint execution state after daemon restart
+- [ ] F7 Optional `report_status` write-back (opt-in, execution facts only)
+- [ ] **Tests:** priority ordering; parallel dispatch to the cap; budget pause; quota wall mid-Sprint pauses rather than fails; restart mid-Sprint resumes every in-flight Task; a Task removed from the sprint mid-flight escalates instead of dying; write-back never mutates title/priority/scope
 
-### Phase G — Human surfaces
-- [ ] G1 CLI: `sprint create/start/status/pause/close`, `task add/order`, `subtask add`
-- [ ] G2 REST: sprint and subtask endpoints; sprint progress in `/v1/sprints/<id>`
-- [ ] G3 Notifications: sprint started, task done, review escalation, PR opened, sprint finished
-- [ ] G4 Human boundary check: no code path creates Tasks except human-facing surfaces
-- [ ] **Tests:** CLI/API parity; a grep-level test asserting the orchestrator never writes Tasks
+### Phase G — Human Boundary surfaces *(extended)*
+- [ ] G1 `services/escalation.py`: raise/resolve with reason codes; `NEEDS_HUMAN` as a non-slot-holding wait state
+- [ ] G2 `services/feedback.py`: classify PR comments (§6.5); draft replies; **never auto-post in Team Mode**
+- [ ] G3 Mode setting (`solo` | `team`) and its policy differences
+- [ ] G4 CLI/API: escalation inbox — list, show context and draft, resolve-and-resume
+- [ ] G5 Notifications for every escalation, with the reason and what is needed
+- [ ] G6 Human-boundary guard test: no code path posts to a human or merges in Team Mode
+- [ ] **Tests:** each reason code escalates and resumes correctly; Team Mode drafts but does not send; Solo Mode may post; escalated Tasks free their concurrency slot; a resolved escalation returns to the exact prior state
 
-### Phase H — Sprint artifacts
+### Phase H — Sprint artifacts *(extended with intervention metrics)*
 - [ ] H1 `services/sprint_report.py` reading only the event log
 - [ ] H2 Demo Brief generator
-- [ ] H3 Retrospective Draft generator, including the reviewer approval-rate metric
-- [ ] H4 `REPORTING` state wiring; artifacts committed to the repo or written to the data dir
-- [ ] **Tests:** golden-file rendering from a synthetic event log; artifacts survive missing/partial data
+- [ ] H3 Retro Draft including intervention count/reasons, zero-intervention share, approval-rate-by-iteration
+- [ ] H4 `REPORTING` state wiring; artifacts written to the data dir (and optionally the repo)
+- [ ] **Tests:** golden-file rendering from a synthetic event log; artifacts survive partial data; intervention metrics computable **from events alone** (the §1.5 guarantee)
 
-### Phase I — Sprint acceptance test (the definition of done)
-- [ ] I1 E2E with MockAgent: 3 Tasks, one with ordered Subtasks, one failing review twice, one receiving PR feedback
-- [ ] I2 Same Sprint crossing a simulated quota window
-- [ ] I3 Same Sprint with a daemon kill and restart mid-flight
-- [ ] I4 Assert: all Tasks terminal, PRs opened, Demo and Retro generated, full event trail
+### Phase I — Sprint acceptance test *(extended: both modes)*
+- [ ] I1 Solo Mode E2E with MockAgent + FileScrumProvider: 3 Tasks, one with ordered Subtasks, one failing review twice, one receiving PR feedback
+- [ ] I2 Team Mode E2E: a PR comment requiring a human reply escalates, is resolved by a simulated human, and execution resumes
+- [ ] I3 The same Sprint crossing a simulated quota window
+- [ ] I4 The same Sprint with a daemon kill and restart mid-flight
+- [ ] I5 Assert: all Tasks terminal, PRs opened, Demo and Retro generated, full event trail, every intervention recorded with a reason
 - [ ] **Tests:** this phase *is* the test
 
 ### Phase J — Documentation, ADRs, verification
-- [ ] J1 ADRs 0003–0010 (§10)
-- [ ] J2 ARCHITECTURE.md: renumber shipped publish/API work to v0.1.5; add the Scrum layer to §2/§3; new §16 for the Scrum domain
-- [ ] J3 USAGE.md: the Sprint workflow; README repositioning
+- [ ] J1 ADRs 0003–0013 (§10)
+- [ ] J2 ARCHITECTURE.md: renumber shipped publish/API work to v0.1.5; add the Scrum layer; new §16 for the execution/system-of-record split and the Human Boundary
+- [ ] J3 USAGE.md: Solo and Team Mode workflows; README repositioning as an orchestration plane
 - [ ] J4 Full suite green, ruff clean, fresh-install smoke, live GitHub publish re-verified
+
+### Phase K — Azure DevOps enterprise validation *(new)*
+- [ ] K1 `AzureDevOpsScrumProvider`: iterations, work items, ordered children, acceptance criteria; PAT/enterprise auth via ambient config
+- [ ] K2 `AzureDevOpsVcsProvider`: repos, push, PR create/update, review threads, merge
+- [ ] K3 Both pass the provider contract suites unchanged
+- [ ] K4 On-prem/private-instance concerns: custom base URL, self-signed certs, proxies, no public egress
+- [ ] K5 **First real Sprint** on a private ADO project, Team Mode, with human review
+- [ ] K6 Record the intervention log from that Sprint as the v0.2 baseline for §1.5
+- [ ] **Tests:** contract suites against recorded ADO fixtures; a live smoke test gated behind an env var; documented runbook for the enterprise setup
 
 ---
 
@@ -396,53 +569,91 @@ they are scheduled early and get the heaviest tests.
 
 | ADR | Decision | Why it needs recording |
 |---|---|---|
-| 0003 | Branch and worktree belong to the Task, not the Run | Reverses a v0.1 decision; touches the most code |
+| 0003 | Branch and worktree belong to the Task execution, not the Run | Reverses a v0.1 decision; touches the most code |
 | 0004 | A review is a Run with `role=reviewer` | Buys quota/resume/adoption for review at zero cost |
-| 0005 | Structured `REVIEW.json` verdict; malformed never approves | Fail-closed is a safety property, not a detail |
-| 0006 | Sprint-level concurrency and quota budgeting | Parallelism multiplies quota burn; the constraint is new |
-| 0007 | `merge_policy` defaults to manual | Trust boundary; the one hardest to win back |
-| 0008 | Implicit single Subtask | Removes an entire class of branching |
-| 0009 | `VcsProvider` generalized beyond GitHub before a second provider exists | Knowingly breaks the rule-of-three; justified by v0.3 enterprise targeting |
-| 0010 | No AI task creation in v0.2 | The human/AI boundary is a product commitment, enforced in code |
+| 0005 | Structured `REVIEW.json`; malformed never approves | Fail-closed is a safety property |
+| 0006 | Sprint-level concurrency and quota budgeting | Parallelism multiplies quota burn |
+| 0007 | `merge_policy` defaults to manual; auto-merge is Solo-only | Trust boundary, hardest to win back |
+| 0008 | Implicit single Subtask | Removes a class of branching |
+| 0009 | `VcsProvider` generalized before a second provider exists | Knowingly breaks rule-of-three; justified by the ADO target |
+| **0011** | **ShellMate is never the system of record for Scrum entities** | The defining architectural constraint of v0.2 |
+| **0012** | **Human Boundary: escalation reason codes and the drafts-not-sends rule** | A product commitment enforced in code, not a config flag |
+| **0013** | **File-based Scrum provider for Solo Mode and testing** | Keeps the port honest without a network dependency, and keeps the human as author |
+| 0010 | No AI task creation in v0.2 | Now *structurally* enforced: there is no table to write |
 
 ---
 
 ## 11. Risks, honestly
 
 **Reviewer rubber-stamping.** The same model reviewing its own output may approve
-uncritically, making the review loop theatre. Gates remain the objective backstop; the Retro
-measures approval-rate-by-iteration so the failure is visible; `reviewer_model` allows a
-different model. If the metric shows near-100% first-pass approval, the loop is not working
-and should be reconsidered rather than tuned.
+uncritically, making the loop theatre. Gates are the objective backstop; approval-rate-by-
+iteration in the Retro makes the failure visible. If it shows near-100% first-pass approval,
+the loop is not working and should be reconsidered rather than tuned.
 
-**Quota is the binding constraint, and parallelism makes it worse.** A 3-task Sprint may
-consume a week of quota. Sprint budgets and a low default concurrency are the mitigation;
-honest cost reporting per Sprint is required so the user can see it.
+**Quota is the binding constraint, and parallelism worsens it.** A 3-task Sprint can consume
+a week of quota. Low default concurrency, Sprint budgets and honest per-Sprint cost reporting.
 
-**Phase B is a real refactor.** Moving worktree ownership from Run to Task touches the
-supervisor, checkpointer, publisher and adoption. It is scheduled second, with the v0.1
-single-task path kept as a passing regression suite throughout.
+**Phase B is a real refactor.** Worktree ownership moving from Run to Task touches the
+supervisor, checkpointer, publisher and adoption. Scheduled second, with the v0.1 path kept
+as a passing regression suite throughout.
 
-**Scope creep toward Jira.** The domain model must stay minimal. Every field beyond what the
-orchestration loop reads is a liability; v0.3 integrates with real trackers rather than
-becoming one.
+**Provider drift.** Because we are not the system of record, work items change under us
+mid-Sprint. §6.2 handles it; the risk is subtle bugs where cached refs go stale. Re-read
+every tick; never cache across ticks.
+
+**Enterprise reality (Phase K).** Private ADO means custom base URLs, self-signed
+certificates, proxies, restricted egress and PAT scopes — none of which appear in a GitHub
+test. This is why Phase K is a real phase rather than an afterthought, and why the first
+real Sprint is part of it.
+
+**Escalating too much or too little.** Escalate on everything and the product is a
+notification firehose; escalate on nothing and it oversteps a human boundary. The
+intervention log from Phase K is the calibration data. Bias toward escalating in Team Mode.
 
 **The simpler alternative worth stating.** A team could get most of this value from v0.1.5
-plus a shell script that submits tasks in order. What v0.2 adds beyond that is the review
-loop, PR feedback ingestion, and Sprint reporting. If those three don't earn their keep in
+plus a script that submits tasks in order. What v0.2 adds is the review loop, PR feedback
+handling, boundary-aware escalation and Sprint reporting. If those don't earn their keep in
 the first real Sprint, the orchestration layer is not justified and we should say so.
 
 ---
 
 ## 12. Explicitly out of scope for v0.2
 
-Deferred to **v0.3 (enterprise/private):** GitLab/Bitbucket/internal Git providers,
-self-hosted LLMs, RBAC, audit export, policy controls, secrets management, enterprise auth,
-multi-project and multi-team, deployment hardening.
+**v0.3 (enterprise / private deployment):** GitLab, Bitbucket, Jira; additional internal Git
+hosts; self-hosted LLMs; RBAC; audit export; policy controls; secrets management; enterprise
+SSO; multi-project and multi-team; deployment hardening. *(ADO is pulled into v0.2 only
+because it is the validation environment.)*
 
-Deferred to **v0.4+ (AI-assisted Scrum):** AI sprint planning, estimation, task
-decomposition, risk identification, progress prediction, bottleneck *prescription*. Humans
-still own planning decisions at that stage.
+**v0.4+ (AI-assisted Scrum):** AI sprint planning, estimation, task decomposition, risk
+identification, progress prediction, bottleneck prescription. Humans still own planning.
 
-Deferred to **long-term:** the autonomous product-development loop. It is the architectural
-direction, not this quarter's work.
+**Long-term (documented direction, not work):** an AI-native product-development cycle where
+the human owns *what to build*, *the high-level plan and priorities*, and *final product
+validation*, while the rest becomes progressively autonomous:
+
+```
+Spec → Planning → Task generation/decomposition → Sprint execution → Coding
+     → Review → Testing → Deployment → Product validation → Experimentation / A/B
+     → feedback into the next planning cycle  ↺
+```
+
+Also long-term: shrinking final human validation itself through automated verification,
+visual validation and controlled A/B testing. None of this is v0.2 work.
+
+---
+
+## 13. Product Thesis
+
+ShellMate is not an AI coding assistant, and it is not a project-management system. It is an
+orchestration layer that sits between an organisation's existing system of record and the
+coding agents that do the work, turning a human-defined Sprint into executed, reviewed,
+tested and PR-ready software with as little human involvement as the work honestly allows.
+Its defining discipline is the Human Boundary: it automates the entire engineering execution
+loop — implement, review, fix, test, commit, push, open PRs, absorb feedback — while
+stopping at every point that requires human judgment or human-to-human collaboration, where
+it drafts rather than acts. It never authors or redefines the user's work: Sprints, Tasks,
+priorities and acceptance criteria remain human-owned and live in the tracker the
+organisation already uses. Success is therefore measured not by how much code the AI writes
+but by how little human intervention a real Sprint required — and the long-term direction is
+to keep lowering that number until the human's role narrows to deciding what to build and
+validating that it was built well.
