@@ -1,5 +1,9 @@
 # ShellMate
 
+> 📍 **[STATUS.md](STATUS.md)** — where the project is right now and what's next.
+> Plans: [PLAN-v0.2.md](PLAN-v0.2.md) (active) · [PLAN.md](PLAN.md) (v0.1, done) ·
+> [ARCHITECTURE.md](ARCHITECTURE.md)
+
 **A self-hosted supervisory control plane for coding agents.** ShellMate keeps
 long-running, agent-driven development alive across quota windows, crashes, and
 human absence — for many projects and (eventually) many agent vendors — while
