@@ -168,6 +168,17 @@ def build_cycle(tx: TaskExecution, parsed: ParsedReview, iteration: int,
                        summary=parsed.summary or parsed.parse_error)
 
 
+def from_findings(findings: list[Finding], summary: str = "") -> ParsedReview:
+    """Wrap findings that did not come from a verdict file.
+
+    PR comments and red CI checks arrive as `Finding`s already — this lets them reach
+    the developer through exactly the same prompt path as an AI reviewer's verdict,
+    which is the point of §6.6: one mechanism for gates, AI review, human review
+    and CI.
+    """
+    return ParsedReview(ReviewVerdict.CHANGES_REQUESTED, summary, list(findings))
+
+
 def rework_instructions(parsed: ParsedReview) -> str:
     """Turn blocking findings into a developer prompt."""
     lines = ["A review of your changes requested modifications. Fix every blocking "

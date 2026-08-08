@@ -84,8 +84,11 @@ TASK_TRANSITIONS: dict[TaskExecutionState, frozenset[TaskExecutionState]] = {
     # PUBLISHING self-edge: transient push/PR failure retried with backoff.
     T.PUBLISHING: frozenset({T.PUBLISHING, T.IN_PR_REVIEW, T.READY, T.NEEDS_HUMAN,
                              T.BLOCKED, T.CANCELLED}),
-    T.IN_PR_REVIEW: frozenset({T.PR_REWORK, T.AWAITING_MERGE, T.MERGING, T.NEEDS_HUMAN,
-                               T.BLOCKED, T.CANCELLED}),
+    # IN_PR_REVIEW -> DONE: a human merged the PR while we were still polling it.
+    # There is no intermediate state to pass through — the work is simply over, and
+    # refusing the transition would strand the Task in review of a merged branch.
+    T.IN_PR_REVIEW: frozenset({T.PR_REWORK, T.AWAITING_MERGE, T.MERGING, T.DONE,
+                               T.NEEDS_HUMAN, T.BLOCKED, T.CANCELLED}),
     T.PR_REWORK: frozenset({T.IN_PR_REVIEW, T.READY, T.NEEDS_HUMAN, T.BLOCKED,
                             T.CANCELLED}),
     T.AWAITING_MERGE: frozenset({T.MERGING, T.DONE, T.NEEDS_HUMAN, T.CANCELLED}),

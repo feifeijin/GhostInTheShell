@@ -207,7 +207,8 @@ class SqliteStore:
         return self._run(row) if row else None
 
     async def list_runs(self, states: list[RunState] | None = None,
-                        task_id: str | None = None) -> list[Run]:
+                        task_id: str | None = None,
+                        task_execution_id: str | None = None) -> list[Run]:
         query, params = "SELECT * FROM runs", []
         clauses = []
         if states:
@@ -216,6 +217,9 @@ class SqliteStore:
         if task_id:
             clauses.append("task_id = ?")
             params.append(task_id)
+        if task_execution_id:
+            clauses.append("task_execution_id = ?")
+            params.append(task_execution_id)
         if clauses:
             query += " WHERE " + " AND ".join(clauses)
         query += " ORDER BY created_at"

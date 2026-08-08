@@ -533,11 +533,11 @@ technical risk; Phase K carries the reality risk.
 - [x] F1 `services/orchestrator.py` reconciliation tick over `ScrumProvider`
 - [x] F2 Ready-task discovery honouring human priority; no dependency inference
 - [x] F3 Concurrency + Sprint budget + quota-aware dispatch
-- [ ] F4 Task lifecycle advancement from Run outcomes
+- [x] F4 Task lifecycle advancement from Run outcomes
 - [x] F5 Provider drift: reprioritised, edited or removed Tasks handled per §6.2
 - [x] F6 Adoption: rebuild sprint execution state after daemon restart
 - [x] F7 Optional `report_status` write-back (opt-in, execution facts only)
-- [ ] **Tests:** priority ordering; parallel dispatch to the cap; budget pause; quota wall mid-Sprint pauses rather than fails; restart mid-Sprint resumes every in-flight Task; a Task removed from the sprint mid-flight escalates instead of dying; write-back never mutates title/priority/scope
+- [x] **Tests:** priority ordering; parallel dispatch to the cap; budget pause; quota wall mid-Sprint pauses rather than fails; restart mid-Sprint resumes every in-flight Task; a Task removed from the sprint mid-flight escalates instead of dying; write-back never mutates title/priority/scope
 
 ### Phase G — Human Boundary surfaces *(extended)*
 - [ ] G1 `services/escalation.py`: raise/resolve with reason codes; `NEEDS_HUMAN` as a non-slot-holding wait state

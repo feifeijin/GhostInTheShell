@@ -8,6 +8,7 @@ production it runs every few seconds, forever, across daemon restarts.
 from __future__ import annotations
 
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -32,6 +33,7 @@ from shellmate.core.scrum import (
 )
 from shellmate.services.bus import EventBus
 from shellmate.services.orchestrator import SprintOrchestrator
+from shellmate.services.task_coordinator import TaskCoordinator
 from shellmate.services.task_workspace import TaskWorkspace
 from shellmate.services.workspace import WorkspaceManager, run_git
 
@@ -110,6 +112,13 @@ async def _executions(store, sx_id=None):
     return await store.list_task_executions(sx_id)
 
 
+def _approve(worktree: str) -> None:
+    """Sync helper — keeps blocking file I/O out of the async test bodies."""
+    Path(worktree, ".shellmate").mkdir(parents=True, exist_ok=True)
+    Path(worktree, ".shellmate", "REVIEW.json").write_text(
+        '{"verdict": "approved", "findings": []}')
+
+
 # ── the basic tick ──────────────────────────────────────────────────────────
 async def test_first_tick_starts_the_sprint_and_discovers_its_tasks(env):
     store, project, scrum, make = env
@@ -180,6 +189,56 @@ async def test_priority_is_honoured_and_the_cap_is_respected(env):
         tx = await store.get_task_execution(run.task_execution_id)
         started.add(tx.external_task_id)
     assert started == {"HIGH", "MID"}
+
+
+async def test_a_finished_developer_run_leads_to_a_reviewer_run_next_tick(env):
+    """The coordinator is wired in: the tick advances in-flight work, not just new."""
+    store, project, scrum, make = env
+    scrum.tasks = [ref("A")]
+    orch = make(coordinator=TaskCoordinator(store, EventBus(store)))
+    await orch.tick(project)
+
+    run = (await store.list_runs())[0]
+    run.state = RunState.COMPLETED
+    await store.update_run(run)
+
+    await orch.tick(project)
+
+    runs = await store.list_runs()
+    assert len(runs) == 2
+    assert runs[1].role is AgentRole.REVIEWER
+    assert runs[1].worktree_path == runs[0].worktree_path   # one Task, one tree
+    sx = (await store.list_sprint_executions(project_id=project.id))[0]
+    assert (await _executions(store, sx.id))[0].state is T.IN_REVIEW
+
+
+async def test_without_a_publisher_an_approved_task_stops_at_awaiting_merge(env):
+    """No remote configured is not a failure — it is 'merge it yourself'."""
+    store, project, scrum, make = env
+    scrum.tasks = [ref("A")]
+    orch = make(coordinator=TaskCoordinator(store, EventBus(store)))
+    await orch.tick(project)
+
+    async def finish_runs():
+        for run in await store.list_runs():
+            if run.state is not RunState.COMPLETED:
+                run.state = RunState.COMPLETED
+                await store.update_run(run)
+
+    sx = (await store.list_sprint_executions(project_id=project.id))[0]
+
+    await finish_runs()                      # developer done
+    await orch.tick(project)                 # -> reviewer dispatched, verdict cleared
+
+    tx = (await _executions(store, sx.id))[0]
+    assert tx.state is T.IN_REVIEW
+    _approve(tx.worktree_path)
+
+    await finish_runs()                      # reviewer done
+    await orch.tick(project)                 # approved -> publish -> nowhere to push
+
+    tx = (await _executions(store, sx.id))[0]
+    assert tx.state is T.AWAITING_MERGE
 
 
 # ── the tracker changes under us ────────────────────────────────────────────

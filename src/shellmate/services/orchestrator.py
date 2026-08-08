@@ -40,10 +40,13 @@ from shellmate.core.models import (
     TaskState,
 )
 from shellmate.core.policy import default_budget
-from shellmate.core.ports import Notification, StateStore
+from shellmate.core.ports import Notification, PublishError, StateStore
 from shellmate.core.scrum import ScrumProvider, ScrumProviderError, SprintRef, TaskRef
+from shellmate.services import subtasks as subtask_svc
 from shellmate.services.bus import EventBus
 from shellmate.services.notify import Notifier
+from shellmate.services.publish import Publisher
+from shellmate.services.roles import developer_instructions
 from shellmate.services.sprint_plan import (
     DispatchPlan,
     Drift,
@@ -53,6 +56,7 @@ from shellmate.services.sprint_plan import (
     sprint_is_finished,
     sprint_progress,
 )
+from shellmate.services.task_coordinator import TaskCoordinator
 from shellmate.services.task_workspace import TaskWorkspace
 
 log = logging.getLogger(__name__)
@@ -64,12 +68,16 @@ X = SprintExecutionState
 class SprintOrchestrator:
     def __init__(self, store: StateStore, bus: EventBus, provider: ScrumProvider,
                  workspaces: TaskWorkspace, notifier: Notifier | None = None,
-                 report_status: bool = False) -> None:
+                 report_status: bool = False,
+                 coordinator: TaskCoordinator | None = None,
+                 publisher: Publisher | None = None) -> None:
         self.store = store
         self.bus = bus
         self.provider = provider
         self.workspaces = workspaces
         self.notifier = notifier
+        self.coordinator = coordinator
+        self.publisher = publisher
         # Write-back is opt-in and narrow: execution facts only, never scope.
         self.report_status = report_status
         self._loop_task: asyncio.Task | None = None
@@ -139,9 +147,71 @@ class SprintOrchestrator:
                 await self._start_task(sx, project, tx, by_id[tx.external_task_id],
                                        sprint)
 
+        # Advance everything already in flight. This runs even when dispatch is
+        # paused: a budget ceiling should stop us *starting* work, not stop us
+        # finishing and merging what we already paid for.
+        await self._advance_all(sx, project, executions, by_id, sprint)
+
+        executions = await self.store.list_task_executions(sx.id)
         if sprint_is_finished(executions) and sx.state is X.ACTIVE:
             await self._to_sprint(sx, X.REPORTING, "all tasks terminal or waiting")
         return dispatch
+
+    # -- advancing in-flight work -------------------------------------------
+    async def _advance_all(self, sx: SprintExecution, project: Project,
+                           executions: list[TaskExecution],
+                           by_id: dict[str, TaskRef], sprint: SprintRef) -> None:
+        if self.coordinator is None:
+            return
+        for tx in executions:
+            task = by_id.get(tx.external_task_id)
+            if task is None or tx.state in fsm.TASK_TERMINAL_STATES:
+                continue
+            subtasks = await self.provider.list_subtasks(task)
+            step = await self.coordinator.advance(project, sx, tx, task, sprint,
+                                                  subtasks)
+            if step.action == "run" and step.role is not None:
+                await self._spawn_run(project, tx, task, step.role,
+                                      title=task.title, prompt=step.prompt)
+            elif step.action == "publish":
+                await self._publish(project, tx, task)
+
+    async def _publish(self, project: Project, tx: TaskExecution,
+                       task: TaskRef) -> None:
+        """Push the Task's branch and open (or update) its one pull request.
+
+        Publishing is per *Task*, not per Run — several Runs share the branch, so a
+        re-push after rework updates the same PR rather than opening a second one.
+        """
+        if self.publisher is None or not self.publisher.enabled_for(project):
+            # Without a remote there is nothing to review upstream; the local review
+            # already passed, so the Task is as done as this project allows.
+            await self._to_task(project, tx, T.IN_PR_REVIEW,
+                                "publishing disabled for this project")
+            await self._to_task(project, tx, T.AWAITING_MERGE,
+                                "no remote configured; merge locally when ready")
+            return
+        runs = await self.store.list_runs(task_execution_id=tx.id)
+        if not runs:
+            return
+        order = await self.store.get_task(runs[-1].task_id)
+        try:
+            result = await self.publisher.publish(runs[-1], order, project)
+        except PublishError as exc:
+            if exc.fatal:
+                await self._escalate(project, tx, EscalationReason.UNRECOVERABLE_ERROR,
+                                     f"publishing failed and retrying cannot help: {exc}")
+            else:
+                log.warning("publish failed for %s (will retry): %s",
+                            tx.external_task_id, exc)
+            return
+        tx.pr_url = result.pr_url
+        tx.published_branch = result.branch
+        await self.store.upsert_task_execution(tx)
+        await self._to_task(project, tx, T.IN_PR_REVIEW,
+                            f"pull request {'opened' if result.created else 'updated'}")
+        if self.report_status:
+            await self._report(task, "in review", f"PR opened: {result.pr_url}")
 
     # -- reconciliation ----------------------------------------------------
     async def _apply(self, sx: SprintExecution, project: Project, plan: ReconcilePlan,
@@ -193,18 +263,20 @@ class SprintOrchestrator:
 
         subtasks = await self.provider.list_subtasks(task)
         await self._to_task(project, tx, T.IN_PROGRESS, "developer starting")
-        await self._spawn_run(project, tx, task, AgentRole.DEVELOPER,
-                              title=task.title, subtasks=len(subtasks))
+        await self._spawn_run(
+            project, tx, task, AgentRole.DEVELOPER, title=task.title,
+            prompt=developer_instructions(
+                task, subtask_svc.for_prompt(subtask_svc.next_subtask(tx, subtasks))))
         if self.report_status:
             await self._report(task, "in progress",
                                f"ShellMate started work on branch {tx.branch}")
 
     async def _spawn_run(self, project: Project, tx: TaskExecution, task: TaskRef,
-                         role: AgentRole, title: str, subtasks: int = 0) -> Run:
+                         role: AgentRole, title: str, prompt: str = "") -> Run:
         """Create the work order + Run. The Scheduler picks the Run up from here."""
         order = Task(project_id=project.id, agent=project.default_agent,
                      title=f"[{role.value}] {title}"[:200],
-                     prompt=task.description or task.title,
+                     prompt=prompt or task.description or task.title,
                      priority=tx.priority, state=TaskState.RUNNING)
         await self.store.add_task(order)
 
@@ -218,7 +290,7 @@ class SprintOrchestrator:
             kind=EventKind.RUN_CREATED, run_id=run.id, task_id=order.id,
             project_id=project.id,
             data={"role": role.value, "task_execution_id": tx.id,
-                  "external_task_id": tx.external_task_id, "subtasks": subtasks}))
+                  "external_task_id": tx.external_task_id}))
         return run
 
     # -- adoption ----------------------------------------------------------
