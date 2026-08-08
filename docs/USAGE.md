@@ -250,6 +250,51 @@ same tokens would cost at list API prices, and your real constraint is the quota
 window, not the money. `run show` spells this out. If you are on API billing, the
 number is the one you want.
 
+## 6b. Queue work from your phone
+
+Chat could always *steer* runs — pause, resume, cancel, answer. From v0.3 it can
+also *create* them, but only for someone you have said may do that.
+
+```
+task myapp fix the 500 on /save
+task myapp /bug it 500s when the title is empty
+```
+
+### Why this needs a role
+
+Steering work you already approved is not the same as creating it. A prompt is an
+instruction to an agent with write access to your repository, so `task` requires the
+**author** role, which no chat channel has by default:
+
+```toml
+[identity]
+default_role = "operator"           # observer | operator | author
+
+[identity.roles]
+"telegram:123456789" = "author"     # this person may queue work
+```
+
+`operator` is the default because that is what a channel allowlist already meant
+before roles existed — upgrading ShellMate does not take away anything that worked.
+The CLI and console are always `author`: someone with a shell on the box can do
+anything already, and pretending otherwise would be security theatre.
+
+A denied command tells the person exactly what to add and where, and is recorded in
+the event log.
+
+### Templates, so the phone command stays short
+
+```toml
+[templates.bug]
+title = "Bug"
+prompt = "Reproduce and fix this bug, then add a regression test.\n\n{subject}"
+priority = 10
+```
+
+Then `task myapp /bug it 500s when the title is empty` queues the full prompt with
+the rest of the line substituted for `{subject}`. Typing a careful prompt on a phone
+is how you get a careless prompt.
+
 ## 7. Sensible first real task
 
 Pick something scoped, verifiable, and low-stakes — the point of the first run is

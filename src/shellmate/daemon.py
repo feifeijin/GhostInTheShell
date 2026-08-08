@@ -17,6 +17,7 @@ from shellmate.services.bus import EventBus
 from shellmate.services.checkpoint import Checkpointer
 from shellmate.services.commands import CommandHandler
 from shellmate.services.config import Config, load_config
+from shellmate.services.identity import policy_from_config
 from shellmate.services.logsetup import setup_logging
 from shellmate.services.notify import Notifier
 from shellmate.services.orchestrator import SprintOrchestrator
@@ -61,7 +62,10 @@ class Daemon:
             publisher=self.publisher)
         self.scheduler = Scheduler(self.deps, max_concurrent=cfg.max_concurrent,
                                    tick_s=cfg.tick_s)
-        self.commands = CommandHandler(self.store, self.bus)
+        self.commands = CommandHandler(
+            self.store, self.bus,
+            identity=policy_from_config(cfg.identity.model_dump()),
+            templates=cfg.templates)
         self.channels: list = [ConsoleChannel()]
         if cfg.telegram.enabled():
             self.channels.append(TelegramChannel(cfg.telegram.token,

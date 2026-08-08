@@ -40,6 +40,20 @@ permission_mode = "acceptEdits"
 # mode = "solo"                     # "team" refuses to reply or merge on your behalf
 # max_concurrent_tasks = 2          # parallel tasks burn quota in parallel too
 
+[identity]
+# Anyone your channels let through can steer runs (pause/resume/cancel/answer),
+# which is what the allowlist meant before roles existed. Queueing NEW work is
+# separate, because a prompt is an instruction to an agent with write access.
+# default_role = "operator"          # observer | operator | author
+# [identity.roles]
+# "telegram:123456789" = "author"    # this person may queue work from chat
+
+# Saved prompts, so the chat command stays short: `task myapp /bug it 500s on save`
+# [templates.bug]
+# title = "Bug"
+# prompt = "Reproduce and fix this bug, then add a regression test.\\n\\n{subject}"
+# priority = 10
+
 [api]
 # REST + WebSocket, for your own products and webhooks. Loopback-only unless you
 # set a token; reach it remotely over SSH or Tailscale rather than exposing it.
@@ -96,6 +110,13 @@ class ScrumConfig(BaseModel):
         return bool(self.provider)
 
 
+class IdentityConfig(BaseModel):
+    """Who may do what on the chat surfaces. See services/identity.py."""
+
+    default_role: str = "operator"
+    roles: dict[str, str] = Field(default_factory=dict)
+
+
 class Config(BaseModel):
     data_dir: str = "~/.local/share/shellmate"
     max_concurrent: int = 2
@@ -108,6 +129,9 @@ class Config(BaseModel):
     # Publishing is opt-in twice: a provider here, and publish=true per project.
     publish_provider: str | None = "github"
     scrum: ScrumConfig = Field(default_factory=lambda: ScrumConfig())
+    identity: IdentityConfig = Field(default_factory=lambda: IdentityConfig())
+    # Saved prompts, so the useful chat command is short: `task myapp /bug it 500s`.
+    templates: dict[str, dict] = Field(default_factory=dict)
     resume_jitter_s: tuple[float, float] = (30.0, 180.0)
     log_level: str = "INFO"
     api: ApiConfig = Field(default_factory=lambda: ApiConfig())
