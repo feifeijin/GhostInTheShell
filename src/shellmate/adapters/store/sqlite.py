@@ -338,15 +338,19 @@ class SqliteStore:
         return self._sprint_execution(row) if row else None
 
     async def list_sprint_executions(
-            self, states: list[SprintExecutionState] | None = None) -> list[SprintExecution]:
+            self, states: list[SprintExecutionState] | None = None,
+            project_id: str | None = None) -> list[SprintExecution]:
+        query, params = "SELECT * FROM sprint_executions", []
+        clauses = []
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(project_id)
         if states:
-            marks = ",".join("?" * len(states))
-            cur = await self.db.execute(
-                f"SELECT * FROM sprint_executions WHERE state IN ({marks})"
-                " ORDER BY created_at", [s.value for s in states])
-        else:
-            cur = await self.db.execute(
-                "SELECT * FROM sprint_executions ORDER BY created_at")
+            clauses.append(f"state IN ({','.join('?' * len(states))})")
+            params.extend(s.value for s in states)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        cur = await self.db.execute(query + " ORDER BY created_at", params)
         return [self._sprint_execution(r) for r in await cur.fetchall()]
 
     @staticmethod

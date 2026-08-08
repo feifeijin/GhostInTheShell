@@ -44,8 +44,8 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | B | Task-owned branch & worktree | ✅ | 2026-08-08 | `9a1c33f` | +13 tests. `ensure_worktree` idempotent; branch `agent/<sprint>/<task>`; one active Run per Task |
 | C | Roles + Developer agent | ✅ | 2026-08-08 | `c7d2e91` | +16 tests. Roles are prompts+policy, not adapters; implicit single subtask |
 | D | Reviewer agent + bounded review loop | ✅ | 2026-08-08 | `4b8ee13` | +16 tests. Verdicts fail closed; unknown severity = blocking; stale verdict cleared |
-| E | VcsProvider + PR feedback loop | ✅ | 2026-08-08 | `f3a91c4` | +32 tests. Merge is manual by default, refused in Team Mode, refused when no CI and no gates ran |
-| F | Sprint Orchestrator | ⬜ | | | |
+| E | VcsProvider + PR feedback loop | ✅ | 2026-08-08 | `a5020df` | +32 tests. Merge is manual by default, refused in Team Mode, refused when no CI and no gates ran |
+| F | Sprint Orchestrator | 🔄 | 2026-08-08 | `pending` | Reconcile + drift + dispatch + adoption done (+34 tests). Left: advancing Task state from Run outcomes, reviewer/PR polling |
 | G | Human Boundary surfaces | ⬜ | | | Escalation, Solo/Team modes |
 | H | Sprint artifacts (Demo + Retro) | ⬜ | | | |
 | I | Sprint acceptance test | ⬜ | | | **This is the definition of done** |
@@ -64,7 +64,8 @@ Things that are genuinely unfinished. Tick or delete as they're dealt with.
 | 2 | ⬜ Delete leftover branch `shellmate/run_291af9eef3` in ResumeSpyWeb | Empty branch from the failed auth run | Feifei |
 | 3 | ⬜ Delete throwaway repo `feifeijin/shellmate-publish-test` | After inspecting its PR | Feifei |
 | 4 | ✅ ~~Flaky test~~ — **found and fixed 2026-08-08** | Was `test_e2e_quota_cycle_through_the_daemon`. Root cause was a real ordering bug: the supervisor marked the *task* COMPLETED before the *run*, so a crash in that window would persist a completed task pointing at an unfinished run. Run now transitions first | Claude |
-| 5 | ⬜ `.git/*.lock` files in the repo may need `rm .git/*.lock` on macOS | Sandbox artefact from my side | Feifei |
+| 5 | ⬜ `rm .git/*.lock .git/refs/heads/master.lock` in this repo | My sandbox cannot unlink them, so I now commit via `commit-tree` + a direct ref write. Harmless, but `git status` may look stale until they're gone | Feifei |
+| 6 | ⬜ `git branch -D main` in this repo | A stray duplicate of `master` I created while working around the lock above. Same commit, no content at risk | Feifei |
 
 ## Deferred ideas (v0.3 candidates)
 

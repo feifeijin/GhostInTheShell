@@ -417,8 +417,23 @@ Each unresolved review comment is classified:
   send.
 - **Ambiguous** → escalate. Guessing here is the failure mode that destroys trust.
 
-In Solo Mode the same classifier runs but the second category collapses into the first,
-since there is no other human to consult.
+In Solo Mode the same classifier runs, but the boundary moves — **narrowly**.
+
+*Revised during Phase E implementation.* The original plan said the second category
+collapses into the first in Solo Mode. Building it showed that is too broad: "why did you
+choose this approach?" left on your own PR is still a question you wanted answered, not a
+licence to silently refactor. What Solo Mode actually removes is the *third-party* problem,
+not the *judgment* problem. So:
+
+- **Ambiguous** comments collapse into technical in Solo Mode. Guessing costs nothing when
+  the reviewer and the operator are the same person, and the PR is read before merging anyway.
+- **Questions and scope decisions still escalate** in both modes. What differs is what
+  ShellMate may do afterwards: in Solo Mode it may post its own replies and (with explicit
+  opt-in) merge; in Team Mode it drafts and never sends.
+
+Bot comments never trip the boundary in either mode. A linter that asks "why is this import
+unused?" is tool output wearing a question mark, and treating it as a colleague would make
+every CI run a stop-the-world event.
 
 ### 6.6 CI
 
@@ -515,13 +530,13 @@ technical risk; Phase K carries the reality risk.
 - [x] **Tests:** fake provider drives request-changes → fix → push → approve; CI-red becomes findings; auto-merge refuses on red CI or unresolved blocking findings; idempotent re-push updates one PR
 
 ### Phase F — Sprint Orchestrator *(modified: reads provider state)*
-- [ ] F1 `services/orchestrator.py` reconciliation tick over `ScrumProvider`
-- [ ] F2 Ready-task discovery honouring human priority; no dependency inference
-- [ ] F3 Concurrency + Sprint budget + quota-aware dispatch
+- [x] F1 `services/orchestrator.py` reconciliation tick over `ScrumProvider`
+- [x] F2 Ready-task discovery honouring human priority; no dependency inference
+- [x] F3 Concurrency + Sprint budget + quota-aware dispatch
 - [ ] F4 Task lifecycle advancement from Run outcomes
-- [ ] F5 Provider drift: reprioritised, edited or removed Tasks handled per §6.2
-- [ ] F6 Adoption: rebuild sprint execution state after daemon restart
-- [ ] F7 Optional `report_status` write-back (opt-in, execution facts only)
+- [x] F5 Provider drift: reprioritised, edited or removed Tasks handled per §6.2
+- [x] F6 Adoption: rebuild sprint execution state after daemon restart
+- [x] F7 Optional `report_status` write-back (opt-in, execution facts only)
 - [ ] **Tests:** priority ordering; parallel dispatch to the cap; budget pause; quota wall mid-Sprint pauses rather than fails; restart mid-Sprint resumes every in-flight Task; a Task removed from the sprint mid-flight escalates instead of dying; write-back never mutates title/priority/scope
 
 ### Phase G — Human Boundary surfaces *(extended)*

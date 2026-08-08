@@ -69,19 +69,27 @@ TASK_TRANSITIONS: dict[TaskExecutionState, frozenset[TaskExecutionState]] = {
     T.DISCOVERED: frozenset({T.READY, T.BLOCKED, T.CANCELLED}),
     T.READY: frozenset({T.IN_PROGRESS, T.BLOCKED, T.CANCELLED, T.NEEDS_HUMAN}),
     # IN_PROGRESS self-edge: the next ordered Subtask of the same Task.
-    T.IN_PROGRESS: frozenset({T.IN_PROGRESS, T.IN_REVIEW, T.NEEDS_HUMAN, T.BLOCKED,
-                              T.CANCELLED}),
-    T.IN_REVIEW: frozenset({T.REWORK, T.PUBLISHING, T.NEEDS_HUMAN, T.BLOCKED,
+    # Every working state also has an edge back to READY. That is the **restart
+    # requeue** (PLAN-v0.2 §6.6): a daemon crash can leave a Task marked as working
+    # with no Run behind it, and such a Task would otherwise hold a concurrency slot
+    # forever. Requeueing is safe because nothing is thrown away — the branch,
+    # completed subtasks and iteration counters all live on the TaskExecution, so the
+    # next dispatch resumes rather than restarts. Only the orchestrator's adoption
+    # path should use these edges.
+    T.IN_PROGRESS: frozenset({T.IN_PROGRESS, T.IN_REVIEW, T.READY, T.NEEDS_HUMAN,
+                              T.BLOCKED, T.CANCELLED}),
+    T.IN_REVIEW: frozenset({T.REWORK, T.PUBLISHING, T.READY, T.NEEDS_HUMAN, T.BLOCKED,
                             T.CANCELLED}),
-    T.REWORK: frozenset({T.IN_REVIEW, T.NEEDS_HUMAN, T.BLOCKED, T.CANCELLED}),
+    T.REWORK: frozenset({T.IN_REVIEW, T.READY, T.NEEDS_HUMAN, T.BLOCKED, T.CANCELLED}),
     # PUBLISHING self-edge: transient push/PR failure retried with backoff.
-    T.PUBLISHING: frozenset({T.PUBLISHING, T.IN_PR_REVIEW, T.NEEDS_HUMAN, T.BLOCKED,
-                             T.CANCELLED}),
+    T.PUBLISHING: frozenset({T.PUBLISHING, T.IN_PR_REVIEW, T.READY, T.NEEDS_HUMAN,
+                             T.BLOCKED, T.CANCELLED}),
     T.IN_PR_REVIEW: frozenset({T.PR_REWORK, T.AWAITING_MERGE, T.MERGING, T.NEEDS_HUMAN,
                                T.BLOCKED, T.CANCELLED}),
-    T.PR_REWORK: frozenset({T.IN_PR_REVIEW, T.NEEDS_HUMAN, T.BLOCKED, T.CANCELLED}),
+    T.PR_REWORK: frozenset({T.IN_PR_REVIEW, T.READY, T.NEEDS_HUMAN, T.BLOCKED,
+                            T.CANCELLED}),
     T.AWAITING_MERGE: frozenset({T.MERGING, T.DONE, T.NEEDS_HUMAN, T.CANCELLED}),
-    T.MERGING: frozenset({T.DONE, T.NEEDS_HUMAN, T.BLOCKED, T.CANCELLED}),
+    T.MERGING: frozenset({T.DONE, T.READY, T.NEEDS_HUMAN, T.BLOCKED, T.CANCELLED}),
     # NEEDS_HUMAN returns to whatever it left; the coordinator supplies the target.
     T.NEEDS_HUMAN: frozenset({T.READY, T.IN_PROGRESS, T.IN_REVIEW, T.REWORK,
                               T.PUBLISHING, T.IN_PR_REVIEW, T.PR_REWORK,
