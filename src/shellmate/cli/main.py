@@ -7,7 +7,6 @@ CommandHandler as the chat channels, so semantics never drift between surfaces.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 from pathlib import Path
 
 import typer
@@ -15,9 +14,16 @@ import typer
 from shellmate import __version__
 from shellmate.adapters.store.sqlite import SqliteStore
 from shellmate.core import fsm
-from shellmate.core.models import MergePolicy, Project, Task
+from shellmate.core.models import (
+    DesiredState,
+    MergePolicy,
+    Project,
+    Task,
+    TaskState,
+)
 from shellmate.core.ports import InboundCommand
 from shellmate.services import sprint_report
+from shellmate.services.archive import Archiver, ArchiveRefused
 from shellmate.services.bus import EventBus
 from shellmate.services.commands import CommandHandler
 from shellmate.services.config import (
@@ -26,6 +32,7 @@ from shellmate.services.config import (
     load_config,
     write_sample_config,
 )
+from shellmate.services.display import ago, usage_long, usage_short
 from shellmate.services.escalation import HUMAN_READABLE, EscalationService
 from shellmate.services.workspace import GitError, WorkspaceManager
 
@@ -182,6 +189,10 @@ def task_submit(
     title: str | None = typer.Option(None, help="Short title"),
     agent: str | None = typer.Option(None, help="Override the project's agent"),
     priority: int = typer.Option(100, help="Lower dispatches first"),
+    base: str | None = typer.Option(
+        None, "--base",
+        help="Branch to start from (default: the project's HEAD). Use a previous "
+             "run's branch to build on top of it instead of starting over."),
 ) -> None:
     """Queue a task; the daemon dispatches it when capacity and quota allow."""
     async def go() -> str:
@@ -190,10 +201,19 @@ def task_submit(
             proj = await store.get_project(project)
             if proj is None:
                 raise typer.BadParameter(f"no project '{project}'")
+            if base:
+                # Check now, while the person is still at the keyboard, rather than
+                # when the daemon picks the task up at 3am.
+                workspace = WorkspaceManager(_cfg().worktrees_dir)
+                if not await workspace.branch_exists(proj.path, base):
+                    raise typer.BadParameter(
+                        f"no branch '{base}' in {proj.path} — "
+                        f"`git -C {proj.path} branch` to see what is there")
             task = Task(project_id=proj.id, title=title or prompt[:60], prompt=prompt,
-                        agent=agent, priority=priority)
+                        agent=agent, priority=priority, base_ref=base or "")
             await store.add_task(task)
-            return f"queued {task.id} on '{proj.name}' (priority {priority})"
+            where = f" from {base}" if base else ""
+            return f"queued {task.id} on '{proj.name}'{where} (priority {priority})"
         finally:
             await store.close()
     typer.echo(_run(go()))
@@ -202,6 +222,137 @@ def task_submit(
 @task_app.command("list")
 def task_list() -> None:
     typer.echo(_run(_steer("tasks", [])))
+
+
+@task_app.command("show")
+def task_show(task_id: str = typer.Argument(..., help="Task id, or a unique suffix")) -> None:
+    """Everything about one task, including the goal you actually wrote.
+
+    `run show` deliberately does not print the prompt — it can be pages long. This is
+    where you go when you have forgotten what you asked for.
+    """
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            task = await _find_task(store, task_id)
+            project = await store.get_project(task.project_id)
+            runs = await store.list_runs(task_id=task.id)
+            lines = [f"task     {task.id}  [{task.state.value}]",
+                     f"project  {project.name if project else task.project_id}",
+                     f"title    {task.title}",
+                     f"agent    {task.agent or '(project default)'}"
+                     f"   priority {task.priority}",
+                     f"base     {task.base_ref or '(project HEAD)'}",
+                     f"created  {ago(task.created_at)}",
+                     "",
+                     "--- goal ---",
+                     task.prompt,
+                     ""]
+            if runs:
+                lines.append("--- runs ---")
+                lines += [f"{r.id} {r.state.value:14} {usage_short(r.usage)}"
+                          f"  {r.pr_url or r.branch or ''}" for r in runs]
+            else:
+                lines.append("no runs yet")
+            return "\n".join(lines)
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+@task_app.command("edit")
+def task_edit(
+    task_id: str = typer.Argument(...),
+    prompt: str | None = typer.Option(None, help="Replace the goal"),
+    title: str | None = typer.Option(None),
+    priority: int | None = typer.Option(None, help="Lower dispatches first"),
+    agent: str | None = typer.Option(None),
+    base: str | None = typer.Option(None, "--base", help="Branch to start from"),
+) -> None:
+    """Change a task that has not started yet.
+
+    Editing a *running* task is refused. The agent already has the old prompt in its
+    context and the ledger already records the old goal; changing the row underneath
+    it would produce a run whose history disagrees with its instructions. Cancel it
+    and submit a new one instead — that is one command more and no ambiguity.
+    """
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            task = await _find_task(store, task_id)
+            if task.state is not TaskState.PENDING:
+                return (f"{task.id} is {task.state.value}, not PENDING — a task that "
+                        f"has started cannot be edited.\n"
+                        f"Cancel it (`shellmate task cancel {task.id}`) and submit a "
+                        f"new one, or steer the run: `shellmate run answer {task.id}`")
+            changed = []
+            for field, value in (("prompt", prompt), ("title", title),
+                                 ("priority", priority), ("agent", agent),
+                                 ("base_ref", base)):
+                if value is not None:
+                    setattr(task, field, value)
+                    changed.append(field)
+            if not changed:
+                return ("nothing to change — pass --prompt, --title, --priority, "
+                        "--agent or --base")
+            await store.update_task(task)
+            return f"{task.id} updated ({', '.join(changed)})"
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+@task_app.command("cancel")
+def task_cancel(task_id: str = typer.Argument(...)) -> None:
+    """Remove a queued task, or cancel a running one along with its run."""
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            task = await _find_task(store, task_id)
+            if task.state in (TaskState.COMPLETED, TaskState.FAILED,
+                              TaskState.CANCELLED):
+                return f"{task.id} is already {task.state.value}"
+
+            runs = [r for r in await store.list_runs(task_id=task.id)
+                    if r.state not in fsm.TERMINAL_STATES]
+            task.state = TaskState.CANCELLED
+            await store.update_task(task)
+            await _emit_task_cancelled(store, task)
+            if not runs:
+                return f"{task.id} cancelled (it had not started)"
+
+            # A live run is cancelled through desired_state, not by killing it: the
+            # supervisor owns that row and will checkpoint on its way out.
+            for run in runs:
+                run.desired_state = DesiredState.CANCELLED
+                await store.update_run(run)
+            return (f"{task.id} cancelled; asked {len(runs)} run(s) to stop.\n"
+                    f"Their branches are left in place — `git branch -D` when you "
+                    f"have looked at them.")
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+async def _find_task(store, ref: str) -> Task:
+    """Look up by full id or unique suffix, the way `run show` already does."""
+    task = await store.get_task(ref)
+    if task is not None:
+        return task
+    matches = [t for t in await store.list_tasks() if t.id.endswith(ref)]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise typer.BadParameter(f"no task matching '{ref}'")
+    raise typer.BadParameter(
+        f"'{ref}' matches {len(matches)} tasks: " + ", ".join(t.id for t in matches))
+
+
+async def _emit_task_cancelled(store, task: Task) -> None:
+    from shellmate.core.events import EventKind, PlatformEvent
+    await EventBus(store).publish(PlatformEvent(
+        kind=EventKind.TASK_STATE, task_id=task.id, project_id=task.project_id,
+        data={"to": task.state.value, "note": "cancelled by the operator"}))
 
 
 # -- run ---------------------------------------------------------------------
@@ -219,7 +370,7 @@ def run_list(all: bool = typer.Option(False, "--all", help="Include finished run
             for r in runs:
                 extra = f" resume~{r.resume_at.strftime('%H:%M')}" if r.resume_at else ""
                 lines.append(f"{r.id} {r.state.value:14} attempt={r.attempt} "
-                             f"${r.usage.cost_usd:.2f}{extra} branch={r.branch}")
+                             f"{usage_short(r.usage)}{extra} branch={r.branch}")
             return "\n".join(lines)
         finally:
             await store.close()
@@ -242,8 +393,7 @@ def run_show(run_id: str) -> None:
                      f"resumable={r.session_resumable}",
                      f"worktree  {r.worktree_path}",
                      f"branch    {r.branch}",
-                     f"usage     in={r.usage.tokens_in} out={r.usage.tokens_out} "
-                     f"${r.usage.cost_usd:.2f}",
+                     f"usage     {usage_long(r.usage)}",
                      f"error     {r.error or '-'}"]
             if r.pr_url or r.published_branch:
                 lines.append(f"published {r.published_branch or '-'}  {r.pr_url or ''}")
@@ -325,6 +475,59 @@ def events_tail(n: int = typer.Option(30, "-n"),
     typer.echo(_run(go()))
 
 
+@run_app.command("archive")
+def run_archive(
+    run_id: str = typer.Argument(..., help="Run id, or a unique suffix. 'all' sweeps."),
+    force: bool = typer.Option(False, "--force",
+                               help="Delete even an unmerged, unpushed branch"),
+    keep_branch: bool = typer.Option(False, "--keep-branch",
+                                     help="Remove the worktree, leave the branch"),
+) -> None:
+    """Remove a finished run's worktree and branch.
+
+    Refuses if the branch is unmerged and was never pushed — that would delete the
+    only copy of the work. The refusal tells you how to look at it first.
+    """
+    async def go() -> str:
+        cfg = _cfg()
+        store = await _open_store(cfg)
+        try:
+            archiver = Archiver(store, EventBus(store),
+                                WorkspaceManager(cfg.worktrees_dir))
+            runs = (await archiver.archivable() if run_id == "all"
+                    else [await _find_run(store, run_id)])
+            if not runs:
+                return "nothing to archive — no finished run is still holding a worktree"
+
+            out, refused = [], []
+            for run in runs:
+                project = await store.get_project(run.project_id)
+                if project is None:
+                    refused.append(f"{run.id}: its project is gone")
+                    continue
+                try:
+                    out.append(str(await archiver.archive(
+                        run, project, force=force, keep_branch=keep_branch)))
+                except ArchiveRefused as exc:
+                    refused.append(f"{run.id}: {exc}")
+            lines = out + ([""] + refused if refused else [])
+            return "\n".join(lines) or "nothing to do"
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+async def _find_run(store, ref: str):
+    runs = await store.list_runs()
+    matches = [r for r in runs if r.id == ref or r.id.endswith(ref)]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise typer.BadParameter(f"no run matching '{ref}'")
+    raise typer.BadParameter(
+        f"'{ref}' matches {len(matches)} runs: " + ", ".join(r.id for r in matches))
+
+
 # -- the escalation inbox ----------------------------------------------------
 # Named for what it means to the person, not for what it is to the system: this is
 # the list of things that are stuck on *you*. If it is empty, ShellMate is working.
@@ -341,7 +544,7 @@ def needs_list(project: str | None = typer.Option(None, help="Limit to one proje
                 return "nothing needs you — ShellMate is working"
             lines = []
             for item in items:
-                waited = _ago(item.execution.escalated_at)
+                waited = ago(item.execution.escalated_at)
                 lines.append(f"{item.id}  {item.title[:40]:40} {item.summary} ({waited})")
             lines.append("")
             lines.append("shellmate needs-me show <id>    to see the full context")
@@ -480,19 +683,6 @@ def sprint_report_cmd(
         finally:
             await store.close()
     typer.echo(_run(go()))
-
-
-def _ago(when) -> str:
-    if when is None:
-        return "just now"
-    seconds = (datetime.now().astimezone() - when).total_seconds()
-    if seconds < 90:
-        return "just now"
-    if seconds < 5400:
-        return f"{int(seconds // 60)}m ago"
-    if seconds < 172800:
-        return f"{int(seconds // 3600)}h ago"
-    return f"{int(seconds // 86400)}d ago"
 
 
 # -- daemon ------------------------------------------------------------------

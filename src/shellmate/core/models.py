@@ -120,6 +120,10 @@ class Task(BaseModel):
     prompt: str
     agent: str | None = None  # None -> project default
     priority: int = 100  # lower dispatches first
+    # Where this task's branch starts. Empty means the project's HEAD, which is the
+    # v0.1 behaviour. A branch name here lets a follow-up task build on the previous
+    # one instead of re-deriving its changes from scratch.
+    base_ref: str = ""
     state: TaskState = TaskState.PENDING
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)

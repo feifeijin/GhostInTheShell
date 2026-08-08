@@ -179,55 +179,76 @@ to your `.gitignore`. Read the run's reasoning with `sm run ledger <id>` instead
 
 ---
 
-## 6. Known gaps in v0.1, and how to work around them
+## 6. Managing work after you have queued it
 
-These are real; none of them block you.
+These were all gaps in v0.1. They are the friction pass, and they exist because of
+things that went wrong in real use.
 
-### Can't edit or delete a queued task
-
-There's no `task edit`. To drop a task that hasn't started:
-
-```bash
-sqlite3 ~/.local/share/shellmate/shellmate.db \
-  "UPDATE tasks SET state='CANCELLED' WHERE id='task_xxxxx';"
-```
-
-The scheduler only dispatches `PENDING` rows, so this removes it. To change a
-goal, cancel and submit a corrected one.
-
-### Every run starts from `main`, not from a previous run's branch
-
-`--base` doesn't exist yet. For follow-up work, merge first:
+### See what you actually asked for
 
 ```bash
-git merge shellmate/run_a1b2c3
-sm task submit resumespy "The caching from the last run misses the retry path — fix it"
+shellmate task show <id>          # the goal, the base, the runs, in one place
+shellmate task show 4ab21f        # any unique id suffix works
 ```
 
-### Can't steer a RUNNING agent
+`run show` deliberately omits the prompt — it can be pages long. `task show` is
+where "what did I ask for?" gets answered.
 
-`run answer` only lands when the run is parked in `WAITING_INPUT`. But there's a
-neat workaround, because resume always re-reads the ledger:
+### Change or drop a queued task
 
 ```bash
-sm run pause <id>
-$EDITOR ~/.local/share/shellmate/worktrees/<run-id>/.shellmate/LEDGER.md
-#   → rewrite '## Next steps' with what you actually want
-sm run resume <id>
+shellmate task edit <id> --prompt "do it this way instead" --priority 5
+shellmate task cancel <id>
 ```
 
-The agent picks up your edited instructions on the next stretch. The ledger is
-the steering wheel.
+Editing a **running** task is refused. The agent already has the old prompt in its
+context and the ledger already records the old goal; changing the row underneath it
+would produce a run whose history disagrees with its instructions. Cancel and
+resubmit, or steer the live run with `shellmate run answer`.
 
-### `run show` doesn't print the original goal
+Cancelling a running task sets the run's desired state rather than killing it — the
+supervisor checkpoints on its way out, and the branch is left in place.
 
-Read it from the ledger instead:
+### Build on a previous run's branch
 
 ```bash
-cat ~/.local/share/shellmate/worktrees/<run-id>/.shellmate/LEDGER.md
+shellmate task submit myproj "now add the tests" --base shellmate/run_abc123
 ```
 
----
+Without `--base`, every run starts from the project's HEAD, which is right for
+independent work and wrong for "now do the second half". A branch that does not exist
+is refused at submit time, while you are still at the keyboard.
+
+### Clean up finished runs
+
+```bash
+shellmate run archive <id>              # remove the worktree and the branch
+shellmate run archive all               # sweep every finished run
+shellmate run archive <id> --keep-branch
+```
+
+Archiving **refuses** if the branch is unmerged and was never pushed — that would
+delete the only copy of the work — and the refusal tells you how to look at it first:
+
+```
+shellmate/run_abc is not merged into main and was never pushed —
+archiving would delete the only copy of that work.
+Look at it first:  git log main..shellmate/run_abc
+Then either merge it, or archive with --force if it is worth nothing.
+```
+
+### About the cost number
+
+ShellMate shows tokens first and dollars as a parenthetical estimate:
+
+```
+12.4k tokens (~$1.60)
+```
+
+On a Claude Pro or Max subscription **nothing is billed** — that figure is what the
+same tokens would cost at list API prices, and your real constraint is the quota
+window, not the money. `run show` spells this out. If you are on API billing, the
+number is the one you want.
 
 ## 7. Sensible first real task
 

@@ -14,6 +14,7 @@ from shellmate.core.events import EventKind, PlatformEvent
 from shellmate.core.models import DesiredState, Run, RunState, TaskState
 from shellmate.core.ports import InboundCommand, StateStore
 from shellmate.services.bus import EventBus
+from shellmate.services.display import usage_short
 
 log = logging.getLogger(__name__)
 
@@ -70,7 +71,7 @@ class CommandHandler:
                 extra = f" resume~{r.resume_at.strftime('%H:%M')}"
             if r.state is RunState.WAITING_INPUT and r.pending_question:
                 extra = f" q: {r.pending_question[:60]}"
-            lines.append(f"  {r.id} {r.state.value}{extra} (${r.usage.cost_usd:.2f})")
+            lines.append(f"  {r.id} {r.state.value}{extra} · {usage_short(r.usage)}")
         return "\n".join(lines)
 
     async def _cmd_tasks(self, cmd: InboundCommand) -> str:

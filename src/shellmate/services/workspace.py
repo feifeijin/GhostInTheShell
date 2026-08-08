@@ -134,3 +134,48 @@ class WorkspaceManager:
     async def remove_worktree(self, project_path: str, worktree_path: str) -> None:
         """Optional cleanup (not called by default in v0.1 — branches are for review)."""
         await run_git("worktree", "remove", "--force", worktree_path, cwd=project_path)
+
+    async def is_merged(self, project_path: str, branch: str,
+                        into: str | None = None) -> bool:
+        """Is every commit on ``branch`` already reachable from ``into``?
+
+        This is the safety interlock for archiving. `git branch -d` asks the same
+        question, but only against the *current* HEAD; asking explicitly means the
+        answer does not depend on what the operator happened to have checked out.
+        """
+        target = into or await self.default_branch(project_path)
+        try:
+            merged = await run_git("branch", "--format=%(refname:short)",
+                                   "--merged", target, cwd=project_path)
+        except GitError:
+            return False
+        return branch in merged.split()
+
+    async def default_branch(self, project_path: str) -> str:
+        """The repo's own default branch, however it is named.
+
+        `main` is not a safe assumption — this project's own repository is on
+        `master`, which is exactly the kind of detail that turns cleanup into data
+        loss if guessed.
+        """
+        for args in (("symbolic-ref", "--short", "refs/remotes/origin/HEAD"),
+                     ("rev-parse", "--abbrev-ref", "HEAD")):
+            try:
+                name = await run_git(*args, cwd=project_path)
+            except GitError:
+                continue
+            if name:
+                return name.rsplit("/", 1)[-1]
+        return "main"
+
+    async def delete_branch(self, project_path: str, branch: str,
+                            force: bool = False) -> None:
+        await run_git("branch", "-D" if force else "-d", branch, cwd=project_path)
+
+    async def branch_exists(self, project_path: str, branch: str) -> bool:
+        try:
+            await run_git("rev-parse", "--verify", f"refs/heads/{branch}",
+                          cwd=project_path)
+            return True
+        except GitError:
+            return False

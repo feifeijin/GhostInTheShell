@@ -12,6 +12,7 @@ from shellmate.core.events import EventKind, PlatformEvent
 from shellmate.core.models import Run, Task
 from shellmate.core.ports import Channel, Notification
 from shellmate.services.bus import EventBus
+from shellmate.services.display import usage_short
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ class Notifier:
         await self.notify(Notification(
             kind="done", run_id=run.id, task_id=task.id,
             text=f"✅ [{_short(run.id)}] completed: {task.title}\n"
-                 f"branch {run.branch} · {summary} · cost ${run.usage.cost_usd:.2f}"))
+                 f"branch {run.branch} · {summary} · {usage_short(run.usage)}"))
 
     async def run_published(self, run: Run, task: Task, summary: str,
                             pr_url: str | None) -> None:
@@ -76,7 +77,7 @@ class Notifier:
         await self.notify(Notification(
             kind="done", run_id=run.id, task_id=task.id,
             text=f"🚀 [{_short(run.id)}] published: {task.title}\n"
-                 f"{where}\n{summary} · cost ${run.usage.cost_usd:.2f}"))
+                 f"{where}\n{summary} · {usage_short(run.usage)}"))
 
     async def run_failed(self, run: Run, task: Task, error: str) -> None:
         await self.notify(Notification(

@@ -6,11 +6,15 @@
 
 ## 📍 Where we are right now
 
+> **v0.3 started: the friction pass is shipped.** Four of the five things real use
+> exposed are fixed — honest cost display, `task show/edit/cancel`, `--base`, and
+> `run archive` with a refusal that protects unmerged work.
+>
 > **v0.2 is code-complete; Phase K is half done.** The Azure DevOps `ScrumProvider`
 > exists and passes the same contract suite as the file provider — but has never
 > touched a real ADO organisation. `bash scripts/test-v02.sh sprint` runs a whole
 > sprint unattended in ~20 seconds.
-> Last verified: **377 tests green**, ruff clean
+> Last verified: **405 tests green**, ruff clean
 
 ## ▶️ Next action — **yours, not mine**
 
@@ -74,13 +78,13 @@ Things that are genuinely unfinished. Tick or delete as they're dealt with.
 
 ## Deferred ideas (v0.3 candidates)
 
-Discovered during real use; not scheduled yet.
+Discovered during real use.
 
-- `shellmate run archive <id>` — remove worktree + branch for a terminal run, refusing if unmerged
-- `--base <branch>` — start a run from a previous run's branch instead of HEAD
-- `task show / edit / cancel` — a queued task currently can't be changed or removed
-- Honest cost display — tokens primary, `$` as a parenthetical estimate
-- `task from-issue <n>` — pull title/body from the tracker, auto-append "Fixes #n"
+- ✅ ~~`shellmate run archive <id>`~~ — **shipped 2026-08-08**, refuses unmerged+unpushed
+- ✅ ~~`--base <branch>`~~ — **shipped 2026-08-08**
+- ✅ ~~`task show / edit / cancel`~~ — **shipped 2026-08-08**
+- ✅ ~~Honest cost display~~ — **shipped 2026-08-08**, tokens lead, `$` is a labelled estimate
+- ⬜ `task from-issue <n>` — pull title/body from the tracker, auto-append "Fixes #n"
 
 ---
 
@@ -90,6 +94,7 @@ Newest first. One line per working session — what changed, and what it cost us
 
 | Date | What happened |
 |---|---|
+| 2026-08-08 | **The friction pass (v0.3 begins).** Four fixes, all born from things that went wrong in real use rather than from the roadmap. `display.py` puts tokens first and dollars in a labelled parenthetical — a bare `$1.60` to someone on a subscription is a small lie that causes a real moment of alarm, which is exactly the feedback that produced it. `task show/edit/cancel`: editing a *running* task is refused, because the agent already holds the old prompt and the ledger already records the old goal, so changing the row underneath would produce a run whose history disagrees with its instructions. `--base` lets a follow-up build on the previous branch, checked at submit time rather than at 3am. `run archive` refuses — not warns — when a branch is unmerged and unpushed, and the refusal prints the `git log` command to inspect it first; `default_branch()` is read from the repo rather than assumed, because this project's own repo is on `master` and guessing is how cleanup becomes data loss. 405 tests |
 | 2026-08-08 | **Phase K, first half.** `AzureDevOpsScrumProvider`: iterations→sprint, top-level work items→tasks, `Hierarchy-Forward` children→subtasks ordered by `StackRank`, HTML descriptions stripped to prose, all three process-template state vocabularies, on-prem base URLs, auth discovered from PAT / pipeline token / `az` in that order. Two things worth recording: (a) write-back was **narrowed** from the plan — moving a card to Active is a claim about someone's board that a human may have deliberately not made, so it posts a comment and nothing else; (b) generalizing the contract suite for a second provider found a design flaw in the contract itself — it required `sprint.goal`, which ADO iterations do not have. A contract that demands a field only one tracker has is a contract written for one tracker; the requirement was dropped rather than faked. 377 tests |
 | 2026-08-08 | **Phase J done.** ADRs 0003–0014 written (the interesting ones: 0011 never the system of record, 0012 the Human Boundary, 0014 naming the one concession honestly rather than hiding it), ARCHITECTURE gained §16 and an accurate roadmap, `docs/SPRINTS.md` is the operator's guide. `scripts/test-v02.sh sprint` runs a real sprint end to end — and running it found two inconsistencies worth fixing: the mock reviewer never wrote a verdict (so every demo task escalated as "not converging"), and "ready to merge" was counted as an intervention only when a remote happened to exist. The inbox now includes AWAITING_MERGE too: the NEEDS_HUMAN distinction matters to the state machine and not at all to the person. 344 tests |
 | 2026-08-08 | **Phase I done — and it earned its keep.** Wiring a real sprint end to end found **five genuine bugs** no unit test had reached: (1) Runs created by the orchestrator never got a supervisor — the Scheduler only spawned for tasks it dispatched itself, so it now reconciles *any* queued Run; (2) `Scheduler.stop()` never cleared `_stopping`, so a restarted scheduler silently did nothing forever; (3) the Supervisor published per-Run, opening a PR per subtask and per review round — publishing is per-Task now; (4) the Publisher force-pushed on first push whenever the caller named the branch; (5) the mock's scenario cursor was per-worktree, so a reviewer resumed from wherever the developer stopped. Also a design gap: reaching AWAITING_MERGE wasn't recorded as an intervention, which would have made every sprint report claim ShellMate needed nobody while every task sat waiting for a human. 342 tests |

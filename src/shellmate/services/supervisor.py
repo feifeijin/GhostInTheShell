@@ -209,12 +209,35 @@ class RunSupervisor:
                     f"but was dispatched without a worktree — the coordinator must "
                     f"call TaskWorkspace.ensure() before starting the run")
             await self.d.workspace.validate_project(project.path)
-            run.worktree_path, run.branch = await self.d.workspace.create_worktree(
-                project.path, run.id)
+            # A task may declare where its branch starts. The default is HEAD, which
+            # is what v0.1 always did; naming a previous run's branch lets a follow-up
+            # build on it instead of re-deriving those changes.
+            base = task.base_ref or "HEAD"
+            if task.base_ref:
+                await self._verify_base(project, task.base_ref)
+            run.worktree_path, run.branch = await self.d.workspace.ensure_worktree(
+                project.path, run.id, f"shellmate/{run.id}", base=base)
             await self.d.store.update_run(run)
         Ledger(run.worktree_path).write_initial(task, project, run)
         await self._to(run, S.RUNNING, note="prepared")
         await self.d.notifier.run_started(run, task)
+
+    async def _verify_base(self, project, base_ref: str) -> None:
+        """Fail early and clearly if the base is gone.
+
+        Without this, `git worktree add` fails with a message about an unknown
+        revision, three layers down, and the run just says "PREPARING failed". A
+        branch someone archived last week is the likely cause and is worth naming.
+        """
+        from shellmate.services.workspace import GitError, run_git
+        try:
+            await run_git("rev-parse", "--verify", f"{base_ref}^{{commit}}",
+                          cwd=project.path)
+        except GitError as exc:
+            raise GitError(
+                f"base ref '{base_ref}' does not exist in {project.path} — it may "
+                f"have been merged and deleted, or archived. Submit the task without "
+                f"--base to start from HEAD.") from exc
 
     async def _handle_running(self, run: Run, task, project, adapter) -> None:
         if self._session is None:

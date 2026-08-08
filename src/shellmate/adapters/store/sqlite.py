@@ -132,9 +132,11 @@ class SqliteStore:
     async def add_task(self, task: Task) -> None:
         await self.db.execute(
             "INSERT INTO tasks(id, project_id, title, prompt, agent, priority, state,"
-            " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " base_ref, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (task.id, task.project_id, task.title, task.prompt, task.agent, task.priority,
-             task.state.value, _dt(task.created_at), _dt(task.updated_at)))
+             task.state.value, task.base_ref,
+             _dt(task.created_at), _dt(task.updated_at)))
         await self.db.commit()
 
     async def get_task(self, task_id: str) -> Task | None:
@@ -155,10 +157,10 @@ class SqliteStore:
     async def update_task(self, task: Task) -> None:
         task.updated_at = datetime.now().astimezone()
         await self.db.execute(
-            "UPDATE tasks SET title=?, prompt=?, agent=?, priority=?, state=?, updated_at=?"
-            " WHERE id=?",
+            "UPDATE tasks SET title=?, prompt=?, agent=?, priority=?, state=?,"
+            " base_ref=?, updated_at=? WHERE id=?",
             (task.title, task.prompt, task.agent, task.priority, task.state.value,
-             _dt(task.updated_at), task.id))
+             task.base_ref, _dt(task.updated_at), task.id))
         await self.db.commit()
 
     async def next_pending_task(self) -> Task | None:
@@ -172,7 +174,8 @@ class SqliteStore:
     def _task(row: Any) -> Task:
         return Task(id=row["id"], project_id=row["project_id"], title=row["title"],
                     prompt=row["prompt"], agent=row["agent"], priority=row["priority"],
-                    state=TaskState(row["state"]), created_at=_parse_dt(row["created_at"]),
+                    state=TaskState(row["state"]), base_ref=row["base_ref"],
+                    created_at=_parse_dt(row["created_at"]),
                     updated_at=_parse_dt(row["updated_at"]))
 
     # -- runs --------------------------------------------------------------
