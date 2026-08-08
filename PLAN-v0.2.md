@@ -570,13 +570,13 @@ technical risk; Phase K carries the reality risk.
 - [x] J4 Full suite green (344), ruff clean, CLI smoke, `scripts/test-v02.sh sprint` runs a whole sprint unattended. **Live GitHub publish still unverified — owner: Feifei**
 
 ### Phase K — Azure DevOps enterprise validation *(new)*
-- [ ] K1 `AzureDevOpsScrumProvider`: iterations, work items, ordered children, acceptance criteria; PAT/enterprise auth via ambient config
+- [x] K1 `AzureDevOpsScrumProvider`: iterations, work items, ordered children, acceptance criteria; PAT/enterprise auth via ambient config
 - [ ] K2 `AzureDevOpsVcsProvider`: repos, push, PR create/update, review threads, merge
-- [ ] K3 Both pass the provider contract suites unchanged
-- [ ] K4 On-prem/private-instance concerns: custom base URL, self-signed certs, proxies, no public egress
+- [x] K3 The Scrum provider passes the contract suite (generalized so it is no longer written around the file provider's fixture). VCS side pending K2
+- [x] K4 On-prem/private-instance concerns: custom base URL, self-signed certs, proxies, no public egress
 - [ ] K5 **First real Sprint** on a private ADO project, Team Mode, with human review
 - [ ] K6 Record the intervention log from that Sprint as the v0.2 baseline for §1.5
-- [ ] **Tests:** contract suites against recorded ADO fixtures; a live smoke test gated behind an env var; documented runbook for the enterprise setup
+- [x] **Tests:** contract suite + 25 adapter tests against recorded ADO fixtures; runbook in `docs/azure-devops.md`. Live smoke test still owed
 
 ---
 

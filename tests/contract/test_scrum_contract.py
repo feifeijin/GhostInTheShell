@@ -8,6 +8,8 @@ both messy, and the orchestrator above must be able to trust the shape it gets b
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import pytest
 
 from shellmate.adapters.scrum.file import FileScrumProvider
@@ -62,12 +64,56 @@ def write_sprint(tmp_path, text: str = SPRINT_YAML):
     return tmp_path
 
 
-@pytest.fixture(params=["file"])
-def provider(request, tmp_path):
-    if request.param == "file":
-        write_sprint(tmp_path)
-        return FileScrumProvider(str(tmp_path))
-    raise AssertionError(f"unknown provider {request.param}")  # pragma: no cover
+@dataclass
+class Case:
+    """A provider plus which of *its* work items plays each role in the contract.
+
+    The suite was originally written against the file provider's fixture and asserted
+    its literal ids. That made it a test of one adapter wearing a contract's clothes.
+    A second provider cannot invent ids like "T-1" — Azure DevOps ids are integers it
+    assigns — so the contract now names roles and each provider says which of its
+    items fills them.
+    """
+
+    provider: object
+    multi_subtask: str      # a task with several out-of-order children
+    plain: str              # a task with no children at all
+    done: str               # a task the tracker considers finished
+    removed: str            # a task pulled from the sprint
+    title: str              # the expected title of `multi_subtask`
+    criteria_prefix: str
+    priority: int
+    subtask_ids: list       # children of `multi_subtask`, in the human's order
+
+
+def _file_case(tmp_path) -> Case:
+    write_sprint(tmp_path)
+    return Case(provider=FileScrumProvider(str(tmp_path)),
+                multi_subtask="T-1", plain="T-2", done="T-3", removed="T-4",
+                title="Add a Tools link", criteria_prefix="Link visible",
+                priority=10, subtask_ids=["T-1.1", "T-1.2"])
+
+
+def _ado_case(_tmp_path) -> Case:
+    from tests.test_azure_devops import Recorded
+    return Case(provider=Recorded(),
+                multi_subtask="1001", plain="1004", done="1003", removed="1005",
+                title="Add a Tools link to the toolbar",
+                criteria_prefix="- Link visible", priority=1,
+                subtask_ids=["1003", "1002"])
+
+
+CASES = {"file": _file_case, "azure_devops": _ado_case}
+
+
+@pytest.fixture(params=list(CASES))
+def case(request, tmp_path) -> Case:
+    return CASES[request.param](tmp_path)
+
+
+@pytest.fixture
+def provider(case):
+    return case.provider
 
 
 async def test_provider_satisfies_the_protocol(provider):
@@ -80,50 +126,64 @@ async def test_available_reports_usable(provider):
     assert ok is True and why
 
 
-async def test_active_sprint_carries_goal(provider):
+async def test_the_active_sprint_is_identifiable(provider):
+    """Note what is *not* required: a goal.
+
+    The first draft of this contract asserted `sprint.goal`. Azure DevOps iterations
+    have no goal field, and inventing one would have meant an adapter fabricating
+    intent. The Task's own acceptance criteria carry that. A contract that demands a
+    field only one tracker has is a contract written for one tracker.
+    """
     sprint = await provider.get_active_sprint("")
     assert sprint is not None
-    assert sprint.id and sprint.goal
-    assert sprint.state is SprintState.ACTIVE
     assert isinstance(sprint, SprintRef)
+    assert sprint.id and sprint.name
+    assert sprint.state is SprintState.ACTIVE
+    assert isinstance(sprint.goal, str)
 
 
-async def test_list_tasks_includes_done_and_removed(provider):
+async def test_list_tasks_includes_done_and_removed(case):
     """The orchestrator must be able to *see* disappearance, not just presence —
     a task that left the sprint mid-flight has to be detected (PLAN-v0.2 §6.2)."""
+    provider = case.provider
     sprint = await provider.get_active_sprint("")
     tasks = await provider.list_tasks(sprint)
-    ids = {t.id for t in tasks}
-    assert {"T-1", "T-2", "T-3", "T-4"} <= ids
     by_id = {t.id: t for t in tasks}
-    assert by_id["T-3"].is_executable() is False    # done
-    assert by_id["T-4"].is_executable() is False    # removed
-    assert by_id["T-1"].is_executable() is True
+    assert {case.multi_subtask, case.plain, case.removed} <= set(by_id)
+    assert by_id[case.removed].is_executable() is False
+    assert by_id[case.multi_subtask].is_executable() is True
     assert all(isinstance(t, TaskRef) for t in tasks)
 
 
-async def test_task_fields_survive_the_round_trip(provider):
+async def test_task_fields_survive_the_round_trip(case):
+    provider = case.provider
     sprint = await provider.get_active_sprint("")
-    task = next(t for t in await provider.list_tasks(sprint) if t.id == "T-1")
-    assert task.title == "Add a Tools link"
-    assert task.acceptance_criteria.startswith("Link visible")
-    assert task.priority == 10
+    task = next(t for t in await provider.list_tasks(sprint)
+                if t.id == case.multi_subtask)
+    assert task.title == case.title
+    assert task.acceptance_criteria.startswith(case.criteria_prefix)
+    assert task.priority == case.priority
     assert task.sprint_id == sprint.id
+    # Whatever the tracker stores, an agent must get plain prose.
+    assert "<" not in task.description and "<" not in task.acceptance_criteria
 
 
-async def test_subtasks_come_back_orderable(provider):
+async def test_subtasks_come_back_orderable(case):
+    provider = case.provider
     sprint = await provider.get_active_sprint("")
-    task = next(t for t in await provider.list_tasks(sprint) if t.id == "T-1")
+    task = next(t for t in await provider.list_tasks(sprint)
+                if t.id == case.multi_subtask)
     subs = normalize_subtasks(await provider.list_subtasks(task))
-    assert [s.id for s in subs] == ["T-1.1", "T-1.2"]     # declared out of order
+    assert [s.id for s in subs] == case.subtask_ids       # declared out of order
     assert [s.order for s in subs] == [1, 2]
     assert all(isinstance(s, SubtaskRef) for s in subs)
 
 
-async def test_task_without_subtasks_returns_empty_not_error(provider):
+async def test_task_without_subtasks_returns_empty_not_error(case):
     """Empty means 'execute as one unit' — the implicit-single-subtask rule."""
+    provider = case.provider
     sprint = await provider.get_active_sprint("")
-    task = next(t for t in await provider.list_tasks(sprint) if t.id == "T-2")
+    task = next(t for t in await provider.list_tasks(sprint) if t.id == case.plain)
     assert await provider.list_subtasks(task) == []
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
+from shellmate.adapters.scrum.azure_devops import AzureDevOpsScrumProvider
 from shellmate.adapters.scrum.file import FileScrumProvider
 from shellmate.core.scrum import ScrumProvider
 
@@ -18,6 +19,7 @@ log = logging.getLogger(__name__)
 
 BUILTIN: dict[str, Callable[[], ScrumProvider]] = {
     "file": FileScrumProvider,
+    "azure_devops": AzureDevOpsScrumProvider,
 }
 
 ENTRY_POINT_GROUP = "shellmate.scrum_providers"

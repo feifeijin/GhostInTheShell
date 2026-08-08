@@ -6,19 +6,25 @@
 
 ## 📍 Where we are right now
 
-> **v0.2 is code-complete — 10 / 11 phases.** Everything but Phase K (Azure DevOps)
-> is built, tested and documented. `bash scripts/test-v02.sh sprint` runs a whole
-> sprint unattended in about 20 seconds and prints the demo brief.
-> Last verified: **344 tests green**, ruff clean
+> **v0.2 is code-complete; Phase K is half done.** The Azure DevOps `ScrumProvider`
+> exists and passes the same contract suite as the file provider — but has never
+> touched a real ADO organisation. `bash scripts/test-v02.sh sprint` runs a whole
+> sprint unattended in ~20 seconds.
+> Last verified: **377 tests green**, ruff clean
 
-## ▶️ Next action
+## ▶️ Next action — **yours, not mine**
 
-> **Phase K — Azure DevOps**, the enterprise validation: an ADO `ScrumProvider` and
-> `VcsProvider` that pass the existing contract suites unchanged, then a real sprint
-> on a private ADO project in Team Mode.
+> Everything left needs credentials or a real agent, which I do not have:
 >
-> **Worth doing before K:** run a real sprint on ResumeSpyWeb with the file provider
-> and a real agent. Everything so far is proven against a mock agent.
+> 1. **Run a real sprint on ResumeSpyWeb** with the file provider and Claude Code.
+>    Write `.shellmate/sprint.yaml`, set `[scrum] provider = "file"`, start the
+>    daemon. Everything so far is proven against a *mock* agent — this is the
+>    equivalent of the run that found the quota-verdict bug in v0.1.
+> 2. `bash scripts/test-v02.sh publish` — the live push+PR path, still never run.
+> 3. Point the ADO provider at your organisation (`docs/azure-devops.md`). Expect
+>    at least one field to come back differently than documented.
+>
+> Then **K2**, the ADO `VcsProvider` — pull requests still go through GitHub.
 >
 > Still outstanding for you, whenever convenient: `bash scripts/test-v02.sh publish`
 > (the live push+PR path has still never run for real).
@@ -51,8 +57,8 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | G | Human Boundary surfaces | ✅ | 2026-08-08 | `d9ac012` | +17 tests, two of them structural guards. `shellmate needs-me` list/show/resolve/cancel |
 | H | Sprint artifacts (Demo + Retro) | ✅ | 2026-08-08 | `ac14d34` | +17 tests. Derived from events, never accumulated; written to the data dir, never into your repo |
 | I | Sprint acceptance test | ✅ | 2026-08-08 | `782cb2a` | **The definition of done.** +10 scenario tests; found 5 real bugs (see log) |
-| J | Docs + ADRs + verification | ✅ | 2026-08-08 | `pending` | ADRs 0003–0014, ARCHITECTURE §16, docs/SPRINTS.md, `test-v02.sh sprint` |
-| K | Azure DevOps enterprise validation | ⬜ | | | First real Sprint |
+| J | Docs + ADRs + verification | ✅ | 2026-08-08 | `f0e95aa` | ADRs 0003–0014, ARCHITECTURE §16, docs/SPRINTS.md, `test-v02.sh sprint` |
+| K | Azure DevOps enterprise validation | 🔄 | 2026-08-08 | `pending` | K1/K3/K4 done (+33 tests, all against recorded payloads). Left: K2 the ADO VcsProvider, and K5/K6 — a real sprint, which needs your ADO org |
 
 ---
 
@@ -87,6 +93,7 @@ Newest first. One line per working session — what changed, and what it cost us
 
 | Date | What happened |
 |---|---|
+| 2026-08-08 | **Phase K, first half.** `AzureDevOpsScrumProvider`: iterations→sprint, top-level work items→tasks, `Hierarchy-Forward` children→subtasks ordered by `StackRank`, HTML descriptions stripped to prose, all three process-template state vocabularies, on-prem base URLs, auth discovered from PAT / pipeline token / `az` in that order. Two things worth recording: (a) write-back was **narrowed** from the plan — moving a card to Active is a claim about someone's board that a human may have deliberately not made, so it posts a comment and nothing else; (b) generalizing the contract suite for a second provider found a design flaw in the contract itself — it required `sprint.goal`, which ADO iterations do not have. A contract that demands a field only one tracker has is a contract written for one tracker; the requirement was dropped rather than faked. 377 tests |
 | 2026-08-08 | **Phase J done.** ADRs 0003–0014 written (the interesting ones: 0011 never the system of record, 0012 the Human Boundary, 0014 naming the one concession honestly rather than hiding it), ARCHITECTURE gained §16 and an accurate roadmap, `docs/SPRINTS.md` is the operator's guide. `scripts/test-v02.sh sprint` runs a real sprint end to end — and running it found two inconsistencies worth fixing: the mock reviewer never wrote a verdict (so every demo task escalated as "not converging"), and "ready to merge" was counted as an intervention only when a remote happened to exist. The inbox now includes AWAITING_MERGE too: the NEEDS_HUMAN distinction matters to the state machine and not at all to the person. 344 tests |
 | 2026-08-08 | **Phase I done — and it earned its keep.** Wiring a real sprint end to end found **five genuine bugs** no unit test had reached: (1) Runs created by the orchestrator never got a supervisor — the Scheduler only spawned for tasks it dispatched itself, so it now reconciles *any* queued Run; (2) `Scheduler.stop()` never cleared `_stopping`, so a restarted scheduler silently did nothing forever; (3) the Supervisor published per-Run, opening a PR per subtask and per review round — publishing is per-Task now; (4) the Publisher force-pushed on first push whenever the caller named the branch; (5) the mock's scenario cursor was per-worktree, so a reviewer resumed from wherever the developer stopped. Also a design gap: reaching AWAITING_MERGE wasn't recorded as an intervention, which would have made every sprint report claim ShellMate needed nobody while every task sat waiting for a human. 342 tests |
 | 2026-08-08 | **Phase H done.** `sprint_report.py` derives every number from the event log rather than accumulating counters, so a metric can't drift from what happened and a wrong one can be recomputed. The §1.5 guarantee is pinned by a test that passes *no execution rows at all* — if someone stops emitting the two `human.intervention.*` events, the intervention rate silently becomes a lie and that test is what notices. Artifacts go to ShellMate's data dir, never into the user's repo (zero footprint). The retro says "observations, not conclusions — ShellMate was not in the room", because suggesting process changes to a team it isn't part of is the same overreach the Human Boundary exists to prevent. 332 tests |
