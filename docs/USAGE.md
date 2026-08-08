@@ -250,6 +250,41 @@ same tokens would cost at list API prices, and your real constraint is the quota
 window, not the money. `run show` spells this out. If you are on API billing, the
 number is the one you want.
 
+## 6. Ask me before you push
+
+```bash
+shellmate project add ~/code/myapp --publish --require-approval
+```
+
+The work still happens unattended. Only the push waits:
+
+```
+🔐 Add rate limiting
+ready to push to origin — your call
+branch shellmate/run_abc123 · 12.4k tokens (~$1.60)
+all 2 gates passed
+
+approve: shellmate approve run_abc123
+deny:    shellmate deny run_abc123 --note "..."
+```
+
+```bash
+shellmate approvals               # what is waiting on you
+shellmate approve <id>
+shellmate deny <id> --note "wrong approach"
+```
+
+**The gate is on pushing and nothing else** — not on starting a run, not on each
+file written, not on committing. Those are all reversible: they happen in a private
+worktree on a branch nobody else can see, and `git branch -D` undoes every one. A
+push is the first act with a consequence on someone else's machine. Gating anything
+earlier produces the failure that kills approval systems: so many prompts that you
+stop reading them.
+
+**Denying is not a failure.** The run completes, the branch stays, and you have
+exactly what you would have had anyway minus a push you did not want. A run parked
+for approval holds no work slot, so the rest of the queue keeps moving.
+
 ## 6a. Let it fix its own red build
 
 ```bash

@@ -16,12 +16,16 @@ TRANSITIONS: dict[RunState, frozenset[RunState]] = {
     S.RUNNING: frozenset({S.WAITING_QUOTA, S.WAITING_APPROVAL, S.WAITING_INPUT, S.PAUSED,
                           S.FINALIZING, S.FAILED, S.CANCELLED, S.ADOPTING}),
     S.WAITING_QUOTA: frozenset({S.RESUMING, S.PAUSED, S.CANCELLED, S.ADOPTING}),
-    S.WAITING_APPROVAL: frozenset({S.RESUMING, S.PAUSED, S.CANCELLED, S.ADOPTING}),
+    # WAITING_APPROVAL -> PUBLISHING is the granted path, and -> COMPLETED the
+    # denied one: refusing to publish is not a failure, it is a decision, and the
+    # branch is still there for the human who made it.
+    S.WAITING_APPROVAL: frozenset({S.RESUMING, S.PUBLISHING, S.COMPLETED, S.PAUSED,
+                                   S.CANCELLED, S.ADOPTING}),
     S.WAITING_INPUT: frozenset({S.RESUMING, S.PAUSED, S.CANCELLED, S.ADOPTING}),
     S.PAUSED: frozenset({S.RESUMING, S.CANCELLED, S.ADOPTING}),
     S.RESUMING: frozenset({S.RUNNING, S.WAITING_QUOTA, S.FAILED, S.CANCELLED, S.ADOPTING}),
-    S.FINALIZING: frozenset({S.COMPLETED, S.PUBLISHING, S.RUNNING, S.FAILED, S.CANCELLED,
-                             S.ADOPTING}),
+    S.FINALIZING: frozenset({S.COMPLETED, S.PUBLISHING, S.WAITING_APPROVAL, S.RUNNING,
+                             S.FAILED, S.CANCELLED, S.ADOPTING}),
     # PUBLISHING retries itself on transient network failure (self-edge), and can
     # loop back to RUNNING when a remote check fails (the v0.3 CI feedback path).
     S.PUBLISHING: frozenset({S.COMPLETED, S.PUBLISHING, S.RUNNING, S.FAILED, S.CANCELLED,

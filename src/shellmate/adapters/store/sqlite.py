@@ -96,17 +96,19 @@ class SqliteStore:
     async def upsert_project(self, project: Project) -> None:
         await self.db.execute(
             "INSERT INTO projects(id, name, path, default_agent, gates, publish, remote,"
-            " base_branch, merge_policy, merge_method, ci_watch, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " base_branch, merge_policy, merge_method, ci_watch, require_approval,"
+            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(name) DO UPDATE SET path=excluded.path,"
             " default_agent=excluded.default_agent, gates=excluded.gates,"
             " publish=excluded.publish, remote=excluded.remote,"
             " base_branch=excluded.base_branch, merge_policy=excluded.merge_policy,"
-            " merge_method=excluded.merge_method, ci_watch=excluded.ci_watch",
+            " merge_method=excluded.merge_method, ci_watch=excluded.ci_watch,"
+            " require_approval=excluded.require_approval",
             (project.id, project.name, project.path, project.default_agent,
              json.dumps(project.gates), int(project.publish), project.remote,
              project.base_branch, project.merge_policy.value, project.merge_method,
-             int(project.ci_watch), _dt(project.created_at)))
+             int(project.ci_watch), int(project.require_approval),
+             _dt(project.created_at)))
         await self.db.commit()
 
     async def get_project(self, ref: str) -> Project | None:
@@ -127,6 +129,7 @@ class SqliteStore:
                        base_branch=row["base_branch"],
                        merge_policy=row["merge_policy"], merge_method=row["merge_method"],
                        ci_watch=bool(row["ci_watch"]),
+                       require_approval=bool(row["require_approval"]),
                        created_at=_parse_dt(row["created_at"]))
 
     # -- tasks -------------------------------------------------------------
@@ -186,10 +189,10 @@ class SqliteStore:
             " session_id, session_resumable, worktree_path, branch, resume_at,"
             " pending_question, answer, usage, budget, gate_retries, error,"
             " published_branch, pr_url, publish_attempts, ci_fix_attempts,"
-            " ci_last_state, role, task_execution_id,"
+            " ci_last_state, approval, approval_note, role, task_execution_id,"
             " external_subtask_id, review_cycle_id, created_at, updated_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-            " ?, ?, ?, ?, ?, ?, ?)",
+            " ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             self._run_row(run))
         await self.db.commit()
 
@@ -201,7 +204,7 @@ class SqliteStore:
             " attempt=?, session_id=?, session_resumable=?, worktree_path=?, branch=?,"
             " resume_at=?, pending_question=?, answer=?, usage=?, budget=?, gate_retries=?,"
             " error=?, published_branch=?, pr_url=?, publish_attempts=?,"
-            " ci_fix_attempts=?, ci_last_state=?, role=?,"
+            " ci_fix_attempts=?, ci_last_state=?, approval=?, approval_note=?, role=?,"
             " task_execution_id=?, external_subtask_id=?, review_cycle_id=?,"
             " created_at=?, updated_at=? WHERE id=?",
             row[1:] + (run.id,))
@@ -241,6 +244,7 @@ class SqliteStore:
                 run.answer, run.usage.model_dump_json(), run.budget.model_dump_json(),
                 run.gate_retries, run.error, run.published_branch, run.pr_url,
                 run.publish_attempts, run.ci_fix_attempts, run.ci_last_state,
+                run.approval, run.approval_note,
                 run.role.value, run.task_execution_id,
                 run.external_subtask_id, run.review_cycle_id,
                 _dt(run.created_at), _dt(run.updated_at))
@@ -261,7 +265,8 @@ class SqliteStore:
                    published_branch=row["published_branch"], pr_url=row["pr_url"],
                    publish_attempts=row["publish_attempts"],
                    ci_fix_attempts=row["ci_fix_attempts"],
-                   ci_last_state=row["ci_last_state"], role=row["role"],
+                   ci_last_state=row["ci_last_state"], approval=row["approval"],
+                   approval_note=row["approval_note"], role=row["role"],
                    task_execution_id=row["task_execution_id"],
                    external_subtask_id=row["external_subtask_id"],
                    review_cycle_id=row["review_cycle_id"],

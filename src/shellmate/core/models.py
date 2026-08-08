@@ -113,6 +113,9 @@ class Project(BaseModel):
     # Watch the PR's CI and queue a fix when it goes red. Off by default: it spends
     # quota without being asked, which is a thing to opt into deliberately.
     ci_watch: bool = False
+    # Ask before pushing. The work still happens unattended; only the irreversible
+    # step waits for a person.
+    require_approval: bool = False
     created_at: datetime = Field(default_factory=utcnow)
 
 
@@ -154,6 +157,10 @@ class Run(BaseModel):
     # red for a reason no agent can fix would otherwise queue a fix every poll.
     ci_fix_attempts: int = 0
     ci_last_state: str = ""
+    # "" | "granted" | "denied". Its own field rather than reusing `answer`, because
+    # "did the human say yes?" should not be a string comparison against prose.
+    approval: str = ""
+    approval_note: str = ""
     # v0.2: a Run's place in the Scrum hierarchy. All optional — a v0.1 standalone
     # run has none of them and behaves exactly as before.
     role: AgentRole = AgentRole.DEVELOPER

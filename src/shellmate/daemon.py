@@ -13,6 +13,7 @@ from shellmate.adapters.channels.telegram import TelegramChannel
 from shellmate.adapters.store.sqlite import SqliteStore
 from shellmate.adapters.vcs.github import GitHubProvider
 from shellmate.core.events import EventKind, PlatformEvent
+from shellmate.services.approval import ApprovalService
 from shellmate.services.bus import EventBus
 from shellmate.services.checkpoint import Checkpointer
 from shellmate.services.ci_watch import CiWatcher
@@ -60,6 +61,7 @@ class Daemon:
             quota=QuotaTracker(self.store, self.bus, jitter_range_s=cfg.resume_jitter_s),
             notifier=self.notifier, registry=self.registry,
             transcripts_dir=cfg.transcripts_dir, cfg=sup_cfg,
+            approvals=ApprovalService(self.store, self.bus, self.notifier),
             publisher=self.publisher)
         self.scheduler = Scheduler(self.deps, max_concurrent=cfg.max_concurrent,
                                    tick_s=cfg.tick_s)

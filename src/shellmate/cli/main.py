@@ -23,6 +23,7 @@ from shellmate.core.models import (
 )
 from shellmate.core.ports import InboundCommand
 from shellmate.services import sprint_report
+from shellmate.services.approval import ApprovalService
 from shellmate.services.archive import Archiver, ArchiveRefused
 from shellmate.services.bus import EventBus
 from shellmate.services.commands import CommandHandler
@@ -133,6 +134,9 @@ def project_add(
     ci_watch: bool = typer.Option(
         False, "--ci-watch/--no-ci-watch",
         help="Watch the PR's CI and queue a fix task when it goes red"),
+    require_approval: bool = typer.Option(
+        False, "--require-approval/--no-require-approval",
+        help="Ask before pushing. The work still happens unattended."),
 ) -> None:
     """Register a project (must be a git repo with at least one commit)."""
     resolved = str(Path(path).expanduser().resolve())
@@ -156,12 +160,14 @@ def project_add(
                               default_agent=agent, gates=list(gate),
                               publish=publish, remote=remote, base_branch=base,
                               merge_policy=policy, merge_method=merge_method,
-                              ci_watch=ci_watch)
+                              ci_watch=ci_watch, require_approval=require_approval)
             await store.upsert_project(project)
             extra = (f"; publishes to {remote}" + (f" (base {base})" if base else "")
                      if publish else "; publishing off")
             if ci_watch:
                 extra += "; watches CI and queues fixes"
+            if require_approval:
+                extra += "; asks before pushing"
             if policy is MergePolicy.AUTO_WHEN_GREEN:
                 extra += f"; auto-merge ({merge_method}) when green, solo mode only"
             return f"project '{project.name}' registered ({project.id}){extra}"
@@ -532,6 +538,56 @@ async def _find_run(store, ref: str):
         raise typer.BadParameter(f"no run matching '{ref}'")
     raise typer.BadParameter(
         f"'{ref}' matches {len(matches)} runs: " + ", ".join(r.id for r in matches))
+
+
+# -- approvals ---------------------------------------------------------------
+@app.command("approvals")
+def approvals_list() -> None:
+    """Runs waiting for your permission to push."""
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            pending = await ApprovalService(store, EventBus(store)).pending()
+            if not pending:
+                return "nothing is waiting for your approval"
+            return "\n".join([*(p.summary() for p in pending), "",
+                              "shellmate approve <id>   |   shellmate deny <id>"])
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+@app.command("approve")
+def approve(run_id: str = typer.Argument(..., help="Run id, or a unique suffix"),
+            note: str = typer.Option("", "--note", "-n")) -> None:
+    """Let a run push its branch and open its pull request."""
+    typer.echo(_run(_decide(run_id, True, note)))
+
+
+@app.command("deny")
+def deny(run_id: str = typer.Argument(...),
+         note: str = typer.Option("", "--note", "-n",
+                                  help="Why. Recorded, and shown in the run's history.")
+         ) -> None:
+    """Decline the push. The run completes and the branch stays for you to inspect."""
+    typer.echo(_run(_decide(run_id, False, note)))
+
+
+async def _decide(run_id: str, granted: bool, note: str) -> str:
+    store = await _open_store(_cfg())
+    try:
+        service = ApprovalService(store, EventBus(store))
+        try:
+            run = await service.find(run_id)
+        except ValueError as exc:
+            return str(exc)
+        await service.decide(run, granted, note, by="cli")
+        if granted:
+            return f"{run.id} approved — it will push shortly"
+        return (f"{run.id} denied; the run finishes without publishing.\n"
+                f"branch {run.branch} is still there if you want it")
+    finally:
+        await store.close()
 
 
 # -- the escalation inbox ----------------------------------------------------

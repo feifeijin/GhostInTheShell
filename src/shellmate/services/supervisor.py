@@ -34,6 +34,7 @@ from shellmate.core.policy import (
     should_retry,
 )
 from shellmate.core.ports import AgentCapability, PublishError, StartContext, StateStore
+from shellmate.services.approval import ApprovalService
 from shellmate.services.bus import EventBus
 from shellmate.services.checkpoint import Checkpointer
 from shellmate.services.gates import run_gates
@@ -72,6 +73,7 @@ class Deps:
     notifier: Notifier
     registry: AgentRegistry
     transcripts_dir: str
+    approvals: ApprovalService | None = None
     cfg: SupervisorConfig = field(default_factory=SupervisorConfig)
     publisher: Publisher | None = None  # None -> publishing disabled platform-wide
 
@@ -307,7 +309,22 @@ class RunSupervisor:
             else:
                 await asyncio.sleep(cfg.poll_interval_s)
             return
-        if run.state is S.WAITING_INPUT or run.state is S.WAITING_APPROVAL:
+        if run.state is S.WAITING_APPROVAL:
+            if run.approval == "granted":
+                await self._to(run, S.PUBLISHING, note="approved by human")
+            elif run.approval == "denied":
+                # Not a failure. The branch is exactly what the operator would have
+                # had anyway; they simply declined the push.
+                note = run.approval_note or "publishing declined"
+                summary = await self._safe_diff(run)
+                await self._to(run, S.COMPLETED, note=f"not published: {note}")
+                await self._set_task_state(task, TaskState.COMPLETED)
+                await self.d.notifier.run_completed(
+                    run, task, f"{summary} · not published ({note})")
+            else:
+                await asyncio.sleep(cfg.poll_interval_s)
+            return
+        if run.state is S.WAITING_INPUT:
             if run.answer:
                 self._answer = run.answer
                 run.answer = None
@@ -352,8 +369,25 @@ class RunSupervisor:
             # when that PR should exist. A Run publishing here would open a PR per
             # subtask and per review round.
             owned_by_task = bool(run.task_execution_id)
-            if (not owned_by_task and self.d.publisher is not None
-                    and self.d.publisher.enabled_for(project)):
+            publishable = (not owned_by_task and self.d.publisher is not None
+                           and self.d.publisher.enabled_for(project))
+            if publishable and project.require_approval and self.d.approvals is None:
+                # Fail closed. A project that asked to be asked must never be
+                # published because the daemon forgot to wire the approval service.
+                log.error("project %s requires approval but no ApprovalService is "
+                          "configured; not publishing", project.name)
+                summary = await self._safe_diff(run)
+                await self._to(run, S.COMPLETED,
+                               note="not published: approval required but unavailable")
+                await self._set_task_state(task, TaskState.COMPLETED)
+                await self.d.notifier.run_completed(run, task, summary)
+            elif publishable and self.d.approvals is not None and \
+                    self.d.approvals.required_for(project):
+                # The one irreversible step waits for a person; everything before it
+                # already happened unattended.
+                await self.d.approvals.request(run, task, project, self._gate_summary)
+                await self._to(run, S.WAITING_APPROVAL, note="awaiting approval to publish")
+            elif publishable:
                 await self._to(run, S.PUBLISHING, note="gates passed; publishing")
             else:
                 summary = await self._safe_diff(run)
