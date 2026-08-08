@@ -450,12 +450,23 @@ never restart, the Supervisor published per-Run (a PR per subtask), the Publishe
 on first push, and the mock's scenario cursor was shared across roles. The lesson is the
 usual one: integration is where the design meets the parts of reality it forgot.
 
-**v0.3 — Close the loop: "It fixes its own red build, and I can queue work from my phone."**
+**v0.3 — Close the loop: "It fixes its own red build, and I can queue work from my phone."** — ✅ CODE-COMPLETE (2026-08-08)
 *Test: a pushed branch fails CI; ShellMate feeds the failure back, the agent pushes a fix, CI goes green — unattended. Separately: a task queued from Telegram by an authorised user runs to a PR.*
-CI watch + remote-gate feedback (§15.2), reusing the local gate loop; identity & permission model
-(§15.3); `task` verb in the inbound command set + per-project task templates; Approval Service +
-interactive Telegram buttons; `--base <branch>` to build on a previous run's branch; `task
-show/edit/cancel`; honest cost display (tokens primary, estimate parenthetical).
+CI watch (§15.2) — a red build becomes an ordinary Task with `base_ref` set, deliberately
+*not* a second pipeline; identity & permission model (§15.3) — three roles, with `task`
+behind AUTHOR because creating work is categorically different from steering it; `task`
+verb + per-project templates; Approval Service on the publish step only; `--base`;
+`task show/edit/cancel`; `run archive` with a refusal that protects unmerged work; honest
+cost display (tokens primary, `$` a labelled estimate).
+
+*Still outstanding:* interactive Telegram buttons. The approval flow works today as text
+commands on every surface, which is most of the value; buttons are ergonomics.
+
+*Learned:* two of these came straight from the operator's own friction — a `$1.60` shown to
+someone on a subscription who owed nothing, and a queued task that could not be changed.
+The identity default had to be OPERATOR rather than OBSERVER, and the existing test suite
+caught that: a channel allowlist already meant "I trust this person to steer", and quietly
+revoking it on upgrade would have broken a working setup for no security gain.
 
 **v0.5 — The agnosticism proof: "Two agents, two channels, one control plane."**
 *Test: the same task spec runs under Claude Code or Codex CLI by changing one field.*
