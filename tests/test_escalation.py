@@ -212,6 +212,32 @@ async def test_an_empty_inbox_means_shellmate_is_working(env):
     assert await svc.inbox() == []
 
 
+async def test_a_task_on_your_merge_button_is_in_the_inbox_too(env):
+    """The NEEDS_HUMAN / AWAITING_MERGE distinction matters to the state machine and
+    not at all to the person. An inbox that said 'nothing needs you' while three PRs
+    waited would be worse than no inbox."""
+    store, svc, make_tx, _, _ = env
+    tx = await make_tx(T.AWAITING_MERGE, pr_url="https://gh/pull/7")
+    await svc.note_needed(tx, EscalationReason.MERGE_AUTHORITY, "green and approved")
+
+    items = await svc.inbox()
+    assert [i.id for i in items] == [tx.id]
+    assert "button is yours" in items[0].summary
+    assert (await store.get_task_execution(tx.id)).state is T.AWAITING_MERGE
+
+
+async def test_noting_a_need_records_the_intervention_without_stopping_the_task(env):
+    store, svc, make_tx, channel, _ = env
+    tx = await make_tx(T.AWAITING_MERGE)
+    await svc.note_needed(tx, EscalationReason.MERGE_AUTHORITY, "ready")
+
+    events = await store.tail_events(10)
+    required = [e for e in events if e.kind == "human.intervention.required"]
+    assert required and required[0].data["reason"] == "merge_authority"
+    assert required[0].data["blocking"] is False
+    assert "ready to merge" in channel.sent[0].text
+
+
 # ── the CLI surface ─────────────────────────────────────────────────────────
 async def _seed_escalation(db_path) -> str:
     store = SqliteStore(str(db_path))

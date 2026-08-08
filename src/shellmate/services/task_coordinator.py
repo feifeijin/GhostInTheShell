@@ -34,7 +34,7 @@ from shellmate.core.models import (
     TaskExecution,
     TaskExecutionState,
 )
-from shellmate.core.ports import Notification, StateStore, VcsProvider
+from shellmate.core.ports import StateStore, VcsProvider
 from shellmate.core.scrum import SprintRef, TaskRef
 from shellmate.services import review as review_svc
 from shellmate.services import subtasks as subtask_svc
@@ -269,30 +269,11 @@ class TaskCoordinator:
         # is enough. Requiring `needs-me resolve` on top would be busywork.
         if tx.state is not T.AWAITING_MERGE:
             await self._to(project, tx, T.AWAITING_MERGE, decision.reason)
-            await self._record_intervention(
-                project, tx,
-                decision.escalation or EscalationReason.MERGE_AUTHORITY,
+            await self.escalations.note_needed(
+                tx, decision.escalation or EscalationReason.MERGE_AUTHORITY,
                 decision.reason)
         return Advance("waiting", decision.reason,
                        escalation=decision.escalation, next_state=T.AWAITING_MERGE)
-
-    async def _record_intervention(self, project: Project, tx: TaskExecution,
-                                   reason: EscalationReason, detail: str) -> None:
-        """Note that a human is needed, without stopping the Task."""
-        tx.escalation_reason = reason
-        tx.escalation_detail = detail[:1000]
-        tx.escalated_at = utcnow()
-        await self.store.upsert_task_execution(tx)
-        await self.bus.publish(PlatformEvent(
-            kind=EventKind.HUMAN_INTERVENTION_REQUIRED, project_id=project.id,
-            data={"task_execution_id": tx.id, "external_task_id": tx.external_task_id,
-                  "reason": reason.value, "detail": detail[:500],
-                  "blocking": False, "pr_url": tx.pr_url or ""}))
-        if self.escalations.notifier:
-            await self.escalations.notifier.notify(Notification(
-                kind="done",
-                text=f"✅ {tx.title or tx.external_task_id} is ready to merge"
-                     + (f"\n{tx.pr_url}" if tx.pr_url else "")))
 
     async def _after_pr_rework(self, project, sx, tx, task, sprint,
                                subtasks) -> Advance:

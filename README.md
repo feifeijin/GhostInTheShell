@@ -4,10 +4,10 @@
 > Plans: [PLAN-v0.2.md](PLAN-v0.2.md) (active) · [PLAN.md](PLAN.md) (v0.1, done) ·
 > [ARCHITECTURE.md](ARCHITECTURE.md)
 
-**A self-hosted supervisory control plane for coding agents.** ShellMate keeps
-long-running, agent-driven development alive across quota windows, crashes, and
-human absence — for many projects and (eventually) many agent vendors — while
-keeping you reachable at chat distance.
+**A self-hosted execution and orchestration plane for coding agents.** ShellMate
+keeps long-running, agent-driven development alive across quota windows, crashes
+and human absence — for many projects and (eventually) many agent vendors — and
+stops, deliberately, wherever the next step is genuinely yours.
 
 You queue tasks; ShellMate dispatches them to agents in isolated git worktrees,
 checkpoints relentlessly (commit + session id + a task ledger that outlives any
@@ -17,6 +17,19 @@ through your gates, and pings you on Telegram when it matters.
 ```
 task → worktree → agent session → [quota wall → checkpoint → wait → resume]* → gates → branch + ✅
 ```
+
+**Or hand it a whole sprint.** Plan in your own tracker; ShellMate executes it —
+code, AI review, fixes, pull requests — and reports what it did and how often it
+needed you:
+
+```
+sprint.yaml → task → branch → developer → reviewer → fix → PR → your merge button
+```
+
+It is **never** the system of record: sprint, priority, scope and acceptance
+criteria stay in your tracker, and there is no table for ShellMate to write them
+to. In Team Mode it drafts replies to your colleagues and never sends them, and
+cannot merge under any configuration. See [docs/SPRINTS.md](docs/SPRINTS.md).
 
 ## Why
 

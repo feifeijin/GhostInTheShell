@@ -410,7 +410,7 @@ Daemon + SQLite + migrations; task queue via CLI; Claude Code adapter on the Age
 already-classified verdict (it silently converted quota pauses into hard failures); auth failures
 must be non-retryable and carry a remedy; ShellMate metadata must never enter user commits.
 
-**v0.2 — Ship the work: "The agent opens a PR and my CI runs it."**
+**v0.1.5 — Ship the work: "The agent opens a PR and my CI runs it."** — ✅ SHIPPED (2026-08-01)
 *Test: a task submitted over REST ends as an open GitHub PR whose body is the run's ledger, with CI green — no human between task and PR.*
 REST /v1 + WebSocket events; `VcsProvider` port + GitHub adapter; the publish flow of §15.1
 (`FINALIZING → PUBLISHING → COMPLETED`); ledger-derived PR bodies; human-readable branch
@@ -419,6 +419,36 @@ slugs; ledger-re-prompt resume path proven (kill a session, resume cold).
 Reordering rationale: for a solo operator whose scarce resource is quota, a PR that reaches CI is
 worth more than a tap-to-approve button. Approvals move to v0.3, where they share the identity
 model that chat-submitted tasks require anyway.
+
+**v0.2 — Scrum orchestration: "It ran the sprint, and only stopped where I was needed."** — ✅ SHIPPED (2026-08-08)
+*Test: a sprint of ≥3 tasks — one with ordered subtasks, one failing review twice, one receiving PR feedback — runs to completion unattended, produces merge-ready PRs and a Demo Brief, survives a quota window and a daemon restart, and records every human intervention with a reason.*
+
+The repositioning that made v0.2 worth building: ShellMate is an **execution and
+orchestration plane**, not a task runner and not a project-management system. Two additions
+carry it, and both are constraints rather than features.
+
+*ShellMate is never the system of record* (ADR-0011). Sprint, Task, Subtask, priority and
+acceptance criteria live in the human's tracker; ShellMate reads them through a
+`ScrumProvider` port each tick and persists only *execution* records keyed by external
+identity. There are no `sprints` or `subtasks` tables, so "the agent created its own work"
+is structurally impossible rather than merely forbidden.
+
+*The Human Boundary is a first-class concept* (ADR-0012). Every stop carries a reason code
+and becomes an event, so "how often did this need me, and why" is a query rather than an
+estimate. ShellMate drafts replies and never sends them; in Team Mode it cannot merge under
+any configuration, and `VcsProvider` has no verb for posting a comment at all.
+
+Also shipped: Task-owned branches (one Task = one branch = one PR across many Runs);
+developer and reviewer roles as prompt+policy on the same adapter; a bounded local review
+loop whose verdicts fail closed; the PR feedback loop with a keyword classifier chosen for
+predictability over nuance; the Sprint Orchestrator as a reconciliation loop over provider
+state; `shellmate needs-me`; Demo Brief and Retro Draft derived from the event log alone.
+
+*Learned while building it:* wiring the acceptance test end to end found five real bugs no
+unit test had reached — orchestrated Runs never got a supervisor, a stopped Scheduler could
+never restart, the Supervisor published per-Run (a PR per subtask), the Publisher force-pushed
+on first push, and the mock's scenario cursor was shared across roles. The lesson is the
+usual one: integration is where the design meets the parts of reality it forgot.
 
 **v0.3 — Close the loop: "It fixes its own red build, and I can queue work from my phone."**
 *Test: a pushed branch fails CI; ShellMate feeds the failure back, the agent pushes a fix, CI goes green — unattended. Separately: a task queued from Telegram by an authorised user runs to a PR.*
@@ -615,6 +645,74 @@ v0.1 hard-codes one isolation strategy. The alternatives and their trade-offs:
 
 The design conclusion: keep `worktree` as the default, expose the choice per project, and
 treat `container` as the security-hardening track rather than a performance option.
+
+---
+
+## 16. The v0.2 layer: execution plane above a system of record (added 2026-08-08)
+
+§1–§14 describe a control plane for *runs*. v0.2 added a layer above it for *sprints*, and
+the two decisions that shaped it are constraints, not features. Both are load-bearing enough
+that a future contributor should meet them before reading any code.
+
+### 16.1 The split
+
+```
+EXTERNAL (system of record)              SHELLMATE (execution plane)
+──────────────────────────────           ────────────────────────────────────
+Sprint · goal · dates          ──read──▶  SprintExecution
+Task · priority · criteria     ──read──▶  TaskExecution (FSM, branch, worktree, PR, iterations)
+Subtask · order                ──read──▶  (drives execution order only)
+                               ◀status──  optional, narrow write-back: state, PR link
+```
+
+If the tracker is the truth about *what* to build, ShellMate is the truth about *what
+happened when we tried*. It stores execution records keyed by external identity and nothing
+else (ADR-0011). Provider state is re-read every tick and always wins — a cached title or
+priority is a display convenience, never an input to a decision.
+
+The one concession, named rather than hidden: a `Run` still needs a row in the v0.1 `tasks`
+table. Under Scrum orchestration those rows are **work orders**, derived and disposable
+(ADR-0014).
+
+### 16.2 Three loops, one pattern
+
+```
+SprintOrchestrator   reconciles a sprint against the tracker     (tick: seconds)
+  └─ TaskCoordinator advances one Task from its finished Runs    (tick: seconds)
+      └─ RunSupervisor reconciles a Run against the agent        (v0.1, unchanged)
+```
+
+Every layer recomputes from persisted state rather than reacting to a callback. A callback
+fires once and is lost if the daemon dies between the Run finishing and the Task updating;
+recomputation cannot lose anything and is idempotent by construction. The cost is a few
+seconds of latency, which against a five-hour quota window is not a cost.
+
+The decisions inside each tick are **pure functions** — `sprint_plan.reconcile`,
+`sprint_plan.select_ready`, `pr_loop.decide` — so the policy can be read in one file and
+tested exhaustively, while the loop above it only does I/O.
+
+### 16.3 The Human Boundary
+
+One object owns it (`services/escalation.py`), every stop carries a reason code, and both
+`human.intervention.required` and `.resolved` are events — which is what makes the
+intervention rate computable from the log alone. Resolving returns a Task to the *exact*
+state it left, carrying the human's note into the next prompt as authoritative.
+
+Two guards are structural rather than behavioural, because a boundary maintained by
+remembering is a boundary that eventually leaks:
+
+- Team Mode cannot produce a merge decision under any policy (asserted over the whole
+  `MergePolicy` enum);
+- `VcsProvider` has no verb for posting a comment. The capability does not exist.
+
+### 16.4 What this layer deliberately does not do
+
+No task creation, splitting or reprioritisation (ADR-0010). No estimation. No ceremonies.
+No speaking to another human as the operator. The product thesis is that the human keeps the
+planning end and the validation end; everything between is ShellMate's.
+
+See `docs/adr/0003`–`0014` for the individual decisions, and `docs/SPRINTS.md` for the
+operator's view.
 
 ---
 

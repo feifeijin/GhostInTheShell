@@ -397,6 +397,12 @@ def needs_resolve(
             tx = await store.get_task_execution(execution_id)
             if tx is None:
                 return f"no such task execution: {execution_id}"
+            if tx.state.value == "AWAITING_MERGE":
+                return (f"{tx.id} is waiting on your merge button — nothing to resolve.\n"
+                        f"Merge it wherever you normally do"
+                        + (f" ({tx.pr_url})" if tx.pr_url else
+                           f" (branch {tx.branch})")
+                        + "; ShellMate notices on its own.")
             if tx.state.value != "NEEDS_HUMAN":
                 return f"{tx.id} is {tx.state.value}, not waiting on you"
             svc = EscalationService(store, EventBus(store))

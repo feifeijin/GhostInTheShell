@@ -141,6 +141,31 @@ class EscalationService:
         lines.append(f"resume with: shellmate needs-me resolve {tx.id} --note \"...\"")
         return "\n".join(lines)
 
+    async def note_needed(self, tx: TaskExecution, reason: EscalationReason,
+                          detail: str, notice: str = "") -> None:
+        """Record that a human is needed, **without** stopping the Task.
+
+        `AWAITING_MERGE` is the case this exists for. The human merging in their
+        browser is enough — demanding `needs-me resolve` on top would be busywork —
+        but it is still an intervention, and by far the most common one. Left
+        unrecorded, every sprint report would claim ShellMate needed nobody while
+        every task sat waiting for someone to press a button.
+        """
+        tx.escalation_reason = reason
+        tx.escalation_detail = detail[:1000]
+        tx.escalated_at = utcnow()
+        await self.store.upsert_task_execution(tx)
+        await self.bus.publish(PlatformEvent(
+            kind=EventKind.HUMAN_INTERVENTION_REQUIRED, project_id=tx.project_id,
+            data={"task_execution_id": tx.id, "external_task_id": tx.external_task_id,
+                  "reason": reason.value, "detail": detail[:500],
+                  "blocking": False, "pr_url": tx.pr_url or ""}))
+        if self.notifier:
+            await self.notifier.notify(Notification(
+                kind="done",
+                text=notice or (f"✅ {tx.title or tx.external_task_id} is ready to merge"
+                                + (f"\n{tx.pr_url}" if tx.pr_url else ""))))
+
     # -- resolving ---------------------------------------------------------
     async def resolve(self, tx: TaskExecution, note: str = "",
                       resume_to: TaskExecutionState | None = None) -> TaskExecution:
@@ -206,8 +231,15 @@ class EscalationService:
 
     # -- reading -----------------------------------------------------------
     async def inbox(self, project_id: str | None = None) -> list[InboxItem]:
-        """Everything waiting on a human, oldest first — the order you should work."""
-        executions = await self.store.list_task_executions(states=[T.NEEDS_HUMAN])
+        """Everything waiting on a human, oldest first — the order you should work.
+
+        `AWAITING_MERGE` belongs here even though it is not `NEEDS_HUMAN`. The
+        distinction matters to the state machine and not at all to the person: a task
+        sitting on your merge button is a task waiting on you. An inbox that said
+        "nothing needs you" while three PRs waited would be worse than no inbox.
+        """
+        executions = await self.store.list_task_executions(
+            states=[T.NEEDS_HUMAN, T.AWAITING_MERGE])
         items = [
             InboxItem(execution=tx,
                       reason=tx.escalation_reason or EscalationReason.NEEDS_HUMAN_DECISION,

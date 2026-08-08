@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from shellmate.core.events import AgentEvent, utcnow
+from shellmate.core.models import AgentRole
 from shellmate.core.ports import AgentCapability, StartContext
 
 CURSOR_FILE = ".shellmate/mock_cursor"
@@ -32,6 +33,15 @@ DEFAULT_SCENARIO: list[dict[str, Any]] = [
     {"output": "Starting work on the task."},
     {"usage": {"tokens_in": 100, "tokens_out": 200, "cost_usd": 0.01}},
     {"done": "Task completed."},
+]
+
+# A reviewer that never writes a verdict is not modelling a reviewer — it is
+# modelling a crash, and the review loop would (correctly) escalate every task as
+# "not converging". So the default depends on the role.
+DEFAULT_REVIEW_SCENARIO: list[dict[str, Any]] = [
+    {"output": "Reviewing the diff against the acceptance criteria."},
+    {"review": {"verdict": "approved", "summary": "matches the acceptance criteria"}},
+    {"done": "Review written."},
 ]
 
 
@@ -183,10 +193,16 @@ class MockAgentAdapter:
         scenario = (ctx.extra.get("scenario")
                     or chosen
                     or _scenario_from_prompt(ctx.task.prompt)
-                    or self.default_scenario)
+                    or self._default_for(ctx))
         session = MockSession(self, ctx, scenario)
         self.sessions.append(session)
         return session
+
+    def _default_for(self, ctx: StartContext) -> list[dict[str, Any]]:
+        if self.default_scenario is not DEFAULT_SCENARIO:
+            return self.default_scenario   # an explicit default always wins
+        return (DEFAULT_REVIEW_SCENARIO if ctx.run.role is AgentRole.REVIEWER
+                else DEFAULT_SCENARIO)
 
     async def probe(self) -> bool:
         return self.probe_ok

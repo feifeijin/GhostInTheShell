@@ -564,10 +564,10 @@ technical risk; Phase K carries the reality risk.
 - [x] **Tests:** this phase *is* the test
 
 ### Phase J — Documentation, ADRs, verification
-- [ ] J1 ADRs 0003–0013 (§10)
-- [ ] J2 ARCHITECTURE.md: renumber shipped publish/API work to v0.1.5; add the Scrum layer; new §16 for the execution/system-of-record split and the Human Boundary
-- [ ] J3 USAGE.md: Solo and Team Mode workflows; README repositioning as an orchestration plane
-- [ ] J4 Full suite green, ruff clean, fresh-install smoke, live GitHub publish re-verified
+- [x] J1 ADRs 0003–0013 (§10)
+- [x] J2 ARCHITECTURE.md: renumber shipped publish/API work to v0.1.5; add the Scrum layer; new §16 for the execution/system-of-record split and the Human Boundary
+- [x] J3 USAGE.md: Solo and Team Mode workflows; README repositioning as an orchestration plane
+- [x] J4 Full suite green (344), ruff clean, CLI smoke, `scripts/test-v02.sh sprint` runs a whole sprint unattended. **Live GitHub publish still unverified — owner: Feifei**
 
 ### Phase K — Azure DevOps enterprise validation *(new)*
 - [ ] K1 `AzureDevOpsScrumProvider`: iterations, work items, ordered children, acceptance criteria; PAT/enterprise auth via ambient config

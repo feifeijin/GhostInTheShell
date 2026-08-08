@@ -6,15 +6,19 @@
 
 ## 📍 Where we are right now
 
-> **v0.2 in progress — Phases A–I done (9 / 11).** A whole sprint now runs end to
-> end: `.shellmate/sprint.yaml` → three tasks → branches → developer → reviewer →
-> PRs → your merge button, surviving a quota wall and a daemon restart.
-> Last verified: **342 tests green** (two consecutive clean runs), ruff clean
+> **v0.2 is code-complete — 10 / 11 phases.** Everything but Phase K (Azure DevOps)
+> is built, tested and documented. `bash scripts/test-v02.sh sprint` runs a whole
+> sprint unattended in about 20 seconds and prints the demo brief.
+> Last verified: **344 tests green**, ruff clean
 
 ## ▶️ Next action
 
-> **Phase J — Docs + ADRs**: write ADRs 0003–0014, update ARCHITECTURE.md §10 and
-> §15 for what v0.2 actually became, and a "run a sprint" guide.
+> **Phase K — Azure DevOps**, the enterprise validation: an ADO `ScrumProvider` and
+> `VcsProvider` that pass the existing contract suites unchanged, then a real sprint
+> on a private ADO project in Team Mode.
+>
+> **Worth doing before K:** run a real sprint on ResumeSpyWeb with the file provider
+> and a real agent. Everything so far is proven against a mock agent.
 >
 > Still outstanding for you, whenever convenient: `bash scripts/test-v02.sh publish`
 > (the live push+PR path has still never run for real).
@@ -34,7 +38,7 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | 3 | Real-world proof (ResumeSpyWeb) | ✅ | 2026-08-01 | run `b4f796c554`: 8 files, 403 insertions, merged |
 | 4 | v0.2 roadmap (Scrum, Human Boundary) | ✅ | 2026-08-02 | [PLAN-v0.2.md](PLAN-v0.2.md) |
 
-### v0.2 — Scrum Orchestration · 9 / 11 phases
+### v0.2 — Scrum Orchestration · 10 / 11 phases
 
 | Phase | What | Status | Date | Commit | Notes |
 |---|---|---|---|---|---|
@@ -46,8 +50,8 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | F | Sprint Orchestrator | ✅ | 2026-08-08 | `81ce702`+`015aea5` | +50 tests. Decisions are pure functions; the tick only persists them. A vanished task with a branch escalates, one without is dropped |
 | G | Human Boundary surfaces | ✅ | 2026-08-08 | `d9ac012` | +17 tests, two of them structural guards. `shellmate needs-me` list/show/resolve/cancel |
 | H | Sprint artifacts (Demo + Retro) | ✅ | 2026-08-08 | `ac14d34` | +17 tests. Derived from events, never accumulated; written to the data dir, never into your repo |
-| I | Sprint acceptance test | ✅ | 2026-08-08 | `pending` | **The definition of done.** +10 scenario tests; found 5 real bugs (see log) |
-| J | Docs + ADRs + verification | ⬜ | | | |
+| I | Sprint acceptance test | ✅ | 2026-08-08 | `782cb2a` | **The definition of done.** +10 scenario tests; found 5 real bugs (see log) |
+| J | Docs + ADRs + verification | ✅ | 2026-08-08 | `pending` | ADRs 0003–0014, ARCHITECTURE §16, docs/SPRINTS.md, `test-v02.sh sprint` |
 | K | Azure DevOps enterprise validation | ⬜ | | | First real Sprint |
 
 ---
@@ -83,6 +87,7 @@ Newest first. One line per working session — what changed, and what it cost us
 
 | Date | What happened |
 |---|---|
+| 2026-08-08 | **Phase J done.** ADRs 0003–0014 written (the interesting ones: 0011 never the system of record, 0012 the Human Boundary, 0014 naming the one concession honestly rather than hiding it), ARCHITECTURE gained §16 and an accurate roadmap, `docs/SPRINTS.md` is the operator's guide. `scripts/test-v02.sh sprint` runs a real sprint end to end — and running it found two inconsistencies worth fixing: the mock reviewer never wrote a verdict (so every demo task escalated as "not converging"), and "ready to merge" was counted as an intervention only when a remote happened to exist. The inbox now includes AWAITING_MERGE too: the NEEDS_HUMAN distinction matters to the state machine and not at all to the person. 344 tests |
 | 2026-08-08 | **Phase I done — and it earned its keep.** Wiring a real sprint end to end found **five genuine bugs** no unit test had reached: (1) Runs created by the orchestrator never got a supervisor — the Scheduler only spawned for tasks it dispatched itself, so it now reconciles *any* queued Run; (2) `Scheduler.stop()` never cleared `_stopping`, so a restarted scheduler silently did nothing forever; (3) the Supervisor published per-Run, opening a PR per subtask and per review round — publishing is per-Task now; (4) the Publisher force-pushed on first push whenever the caller named the branch; (5) the mock's scenario cursor was per-worktree, so a reviewer resumed from wherever the developer stopped. Also a design gap: reaching AWAITING_MERGE wasn't recorded as an intervention, which would have made every sprint report claim ShellMate needed nobody while every task sat waiting for a human. 342 tests |
 | 2026-08-08 | **Phase H done.** `sprint_report.py` derives every number from the event log rather than accumulating counters, so a metric can't drift from what happened and a wrong one can be recomputed. The §1.5 guarantee is pinned by a test that passes *no execution rows at all* — if someone stops emitting the two `human.intervention.*` events, the intervention rate silently becomes a lie and that test is what notices. Artifacts go to ShellMate's data dir, never into the user's repo (zero footprint). The retro says "observations, not conclusions — ShellMate was not in the room", because suggesting process changes to a team it isn't part of is the same overreach the Human Boundary exists to prevent. 332 tests |
 | 2026-08-08 | **Phase G done.** One object owns the boundary now — escalating used to be duplicated in two places, which is how a boundary quietly grows holes. Resolving returns to the *exact* state it left and carries the human's note into the next prompt marked authoritative; without that, "resume" means "walk into the same wall again". Two guards are structural rather than by example: Team Mode can never produce a MERGE action for any policy, and `VcsProvider` has no verb for posting a comment at all — the boundary is enforced by absence of capability, not by remembering. `shellmate needs-me` is named for what it means to you, not for what it is to the system. 315 tests |

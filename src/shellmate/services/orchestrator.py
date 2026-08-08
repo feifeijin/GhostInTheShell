@@ -223,6 +223,12 @@ class SprintOrchestrator:
                                 "publishing disabled for this project")
             await self._to_task(project, tx, T.AWAITING_MERGE,
                                 "no remote configured; merge locally when ready")
+            # Same fact as the PR path: a human must merge. Recording it only when a
+            # remote happens to exist would make the intervention rate depend on
+            # whether the project publishes, which is not what the number means.
+            await self.escalations.note_needed(
+                tx, EscalationReason.MERGE_AUTHORITY,
+                f"branch {tx.branch} is ready; merge it when you are happy with it")
             return
         runs = await self.store.list_runs(task_execution_id=tx.id)
         if not runs:

@@ -5,7 +5,9 @@
 #   bash scripts/test-v02.sh publish    push + PR against a THROWAWAY GitHub repo.
 #                                       Needs `gh auth login`. Creates and deletes
 #                                       a private repo called shellmate-publish-test.
-#   bash scripts/test-v02.sh            both
+#   bash scripts/test-v02.sh sprint     a whole sprint, unattended, with the mock
+#                                       agent. No credentials, no network.
+#   bash scripts/test-v02.sh            api + publish
 #
 # Everything else lives in /tmp/shellmate-v02; your real config and repos are untouched.
 
@@ -43,11 +45,13 @@ setup() {
   rm -rf "$T"; mkdir -p "$T"
   cat > "$T/config.toml" <<EOF
 data_dir = "$T/data"
-max_concurrent = 1
+max_concurrent = ${MAX_CONCURRENT:-1}
 tick_s = 0.2
 poll_interval_s = 0.2
 event_wait_timeout_s = 1.0
 permission_mode = "bypassPermissions"
+
+${SCRUM_BLOCK:-}
 
 [api]
 enabled = true
@@ -194,9 +198,89 @@ test_publish() {
   echo "    gh repo delete $TEST_REPO_NAME --yes"
 }
 
+# ═════════════════════════════════════════════════════════════════════════════
+# A whole sprint, unattended. Everything here is the real orchestrator, the real
+# coordinator and real git worktrees; only the agent is a mock. This is the demo
+# to run if you want to see what v0.2 actually does.
+test_sprint() {
+  b "PART 3 — a whole sprint, unattended (no credentials needed)"
+  MAX_CONCURRENT=3
+  SCRUM_BLOCK=$'[scrum]\nprovider = "file"\nmode = "solo"\ntick_s = 0.5\nmax_concurrent_tasks = 2'
+  setup
+
+  step "creating a project with a sprint you wrote by hand"
+  mkdir -p "$T/sprintproj/.shellmate" && cd "$T/sprintproj"
+  git init -q && git symbolic-ref HEAD refs/heads/main
+  git config user.name Test && git config user.email t@t
+  echo "# demo app" > README.md
+  cat > .shellmate/sprint.yaml <<'YAML'
+sprint:
+  id: "2026-w31"
+  name: "Sprint 31"
+  goal: "Ship the tools page"
+  state: active
+tasks:
+  - id: "T-1"
+    title: "Add a Tools link to the toolbar"
+    description: "Add the link and the page behind it"
+    acceptance_criteria: "Link visible; routes to /tools"
+    priority: 10
+    state: ready
+    subtasks:
+      - id: "T-1.1"
+        order: 1
+        title: "Add the toolbar button"
+      - id: "T-1.2"
+        order: 2
+        title: "Create the tools page"
+  - id: "T-2"
+    title: "Fix the pagination off-by-one"
+    acceptance_criteria: "The last page shows every remaining item"
+    priority: 20
+    state: ready
+YAML
+  git add -A && git commit -qm init
+  cd - >/dev/null
+  ok "sprint.yaml written — ShellMate will read it and never write it"
+
+  $SM project add "$T/sprintproj" --agent mock --name sprintproj >/dev/null
+  step "starting the daemon; it reads the sprint and starts working"
+  start_daemon
+
+  for _ in $(seq 1 60); do
+    sleep 0.5
+    $SM sprint status 2>/dev/null | grep -q "REPORTING" && break
+  done
+
+  echo
+  $SM sprint status
+  echo
+  step "what needed a human"
+  $SM needs-me list
+
+  local dm
+  dm=$(find "$T/data/sprints" -name DEMO.md 2>/dev/null | head -1)
+  if [ -n "$dm" ]; then
+    ok "demo brief written: $dm"
+    echo; sed -n '1,24p' "$dm"; echo
+  else
+    bad "no demo brief was written"
+  fi
+
+  step "one Task = one branch, however many runs it took"
+  git -C "$T/sprintproj" for-each-ref --format='  %(refname:short)' refs/heads/
+  local n
+  n=$(git -C "$T/sprintproj" for-each-ref --format='%(refname:short)' refs/heads/ | grep -c '^agent/sprint-31/' || true)
+  [ "$n" -eq 2 ] && ok "2 task branches for 2 tasks" || bad "expected 2 task branches, found $n"
+
+  stop_daemon
+  MAX_CONCURRENT=""; SCRUM_BLOCK=""
+}
+
 case "$MODE" in
   api)     test_api ;;
   publish) test_publish ;;
+  sprint)  test_sprint ;;
   *)       test_api; test_publish ;;
 esac
 
