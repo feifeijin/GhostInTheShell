@@ -6,16 +6,16 @@
 
 ## 📍 Where we are right now
 
-> **v0.2 in progress — Phases A–F done (6 / 11).** The full loop now exists on
-> paper *and* in code: tracker → task → branch → developer → reviewer → PR →
-> human's merge button.
-> Last verified: **298 tests green**, ruff clean
+> **v0.2 in progress — Phases A–G done (7 / 11).** The full loop, plus the
+> boundary: `shellmate needs-me` is the list of things stuck on you, and
+> resolving one resumes exactly where it stopped with your words attached.
+> Last verified: **315 tests green**, ruff clean
 
 ## ▶️ Next action
 
-> **Phase G — Human Boundary surfaces**: make escalations visible and resolvable —
-> an inbox (`shellmate needs-me`), resume-after-answer, solo/team mode as a
-> setting rather than a parameter.
+> **Phase H — Sprint artifacts**: Demo Brief and Retro Draft generated from the
+> event log alone, including the intervention metrics (how often it needed you,
+> and why).
 >
 > Still outstanding for you, whenever convenient: `bash scripts/test-v02.sh publish`
 > (the live push+PR path has still never run for real).
@@ -35,7 +35,7 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | 3 | Real-world proof (ResumeSpyWeb) | ✅ | 2026-08-01 | run `b4f796c554`: 8 files, 403 insertions, merged |
 | 4 | v0.2 roadmap (Scrum, Human Boundary) | ✅ | 2026-08-02 | [PLAN-v0.2.md](PLAN-v0.2.md) |
 
-### v0.2 — Scrum Orchestration · 6 / 11 phases
+### v0.2 — Scrum Orchestration · 7 / 11 phases
 
 | Phase | What | Status | Date | Commit | Notes |
 |---|---|---|---|---|---|
@@ -44,8 +44,8 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started · ⏸ blocked
 | C | Roles + Developer agent | ✅ | 2026-08-08 | `c7d2e91` | +16 tests. Roles are prompts+policy, not adapters; implicit single subtask |
 | D | Reviewer agent + bounded review loop | ✅ | 2026-08-08 | `4b8ee13` | +16 tests. Verdicts fail closed; unknown severity = blocking; stale verdict cleared |
 | E | VcsProvider + PR feedback loop | ✅ | 2026-08-08 | `a5020df` | +32 tests. Merge is manual by default, refused in Team Mode, refused when no CI and no gates ran |
-| F | Sprint Orchestrator | ✅ | 2026-08-08 | `pending` | +50 tests. Decisions are pure functions; the tick only persists them. A vanished task with a branch escalates, one without is dropped |
-| G | Human Boundary surfaces | ⬜ | | | Escalation, Solo/Team modes |
+| F | Sprint Orchestrator | ✅ | 2026-08-08 | `81ce702`+`015aea5` | +50 tests. Decisions are pure functions; the tick only persists them. A vanished task with a branch escalates, one without is dropped |
+| G | Human Boundary surfaces | ✅ | 2026-08-08 | `pending` | +17 tests, two of them structural guards. `shellmate needs-me` list/show/resolve/cancel |
 | H | Sprint artifacts (Demo + Retro) | ⬜ | | | |
 | I | Sprint acceptance test | ⬜ | | | **This is the definition of done** |
 | J | Docs + ADRs + verification | ⬜ | | | |
@@ -84,6 +84,7 @@ Newest first. One line per working session — what changed, and what it cost us
 
 | Date | What happened |
 |---|---|
+| 2026-08-08 | **Phase G done.** One object owns the boundary now — escalating used to be duplicated in two places, which is how a boundary quietly grows holes. Resolving returns to the *exact* state it left and carries the human's note into the next prompt marked authoritative; without that, "resume" means "walk into the same wall again". Two guards are structural rather than by example: Team Mode can never produce a MERGE action for any policy, and `VcsProvider` has no verb for posting a comment at all — the boundary is enforced by absence of capability, not by remembering. `shellmate needs-me` is named for what it means to you, not for what it is to the system. 315 tests |
 | 2026-08-08 | **Phase F done.** `sprint_plan.py` holds the decisions as pure functions, `orchestrator.py` only persists them — priority is re-read from the provider every tick, so a 3am reprioritisation takes effect immediately. Disappearance ≠ deletion: a vanished task with a branch escalates *with the branch name in the message*; one that produced nothing is dropped quietly. `task_coordinator.py` advances a Task from its Runs by recomputing from stored state rather than by callback, so a crash between "run finished" and "task updated" loses nothing. Two FSM edges were added under pressure from tests: working→READY (restart requeue) and IN_PR_REVIEW→DONE (a human merged while we polled). 298 tests |
 | 2026-08-08 | **Phase E done.** `pr_state`/`pr_reviews`/`merge` on the GitHub adapter — GraphQL for review threads because only it carries `isResolved`, with a REST fallback, since silently reporting "no feedback" would let us merge over an objection. `feedback.py` splits PR comments into *agent fixes* vs *human handles* with deliberately readable keyword rules — predictability matters more than nuance at a trust boundary. `pr_loop.decide()` is a pure function so the whole merge policy is one auditable file; escalation outranks fixable work, and auto-merge refuses when a repo has no CI at all ("green" with nothing to be green about). 245 tests |
 | 2026-08-08 | **Phase D done.** `review.py`: verdict parsing that fails closed (empty/malformed/unknown verdict → ERROR, never approval), blocking-vs-advisory split so nits can't stall the loop, "changes requested with no findings" rejected as unactionable, unknown severity defaults to blocking, stale verdict cleared before each pass. MockAgent gained a `review` step. 202 tests |

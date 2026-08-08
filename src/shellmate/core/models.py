@@ -296,6 +296,8 @@ class TaskExecution(BaseModel):
     pr_review_iterations: int = 0
     escalation_reason: EscalationReason | None = None
     escalation_detail: str = ""
+    escalation_draft: str = ""     # a reply for the human to edit and send; never sent
+    human_note: str = ""           # what the human said when resolving; fed to the agent
     escalated_at: datetime | None = None
     resumed_at: datetime | None = None
     state_before_escalation: TaskExecutionState | None = None

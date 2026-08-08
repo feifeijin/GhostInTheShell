@@ -7,6 +7,7 @@ CommandHandler as the chat channels, so semantics never drift between surfaces.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from pathlib import Path
 
 import typer
@@ -24,6 +25,7 @@ from shellmate.services.config import (
     load_config,
     write_sample_config,
 )
+from shellmate.services.escalation import HUMAN_READABLE, EscalationService
 from shellmate.services.workspace import GitError, WorkspaceManager
 
 app = typer.Typer(help="ShellMate — supervisory control plane for coding agents",
@@ -33,11 +35,13 @@ task_app = typer.Typer(help="Manage tasks", no_args_is_help=True)
 run_app = typer.Typer(help="Steer runs", no_args_is_help=True)
 events_app = typer.Typer(help="Inspect the event log", no_args_is_help=True)
 daemon_app = typer.Typer(help="Run the daemon", no_args_is_help=True)
+needs_app = typer.Typer(help="Things waiting on you", no_args_is_help=True)
 app.add_typer(project_app, name="project")
 app.add_typer(task_app, name="task")
 app.add_typer(run_app, name="run")
 app.add_typer(events_app, name="events")
 app.add_typer(daemon_app, name="daemon")
+app.add_typer(needs_app, name="needs-me")
 
 _state: dict = {"config": None}
 
@@ -316,6 +320,119 @@ def events_tail(n: int = typer.Option(30, "-n"),
         finally:
             await store.close()
     typer.echo(_run(go()))
+
+
+# -- the escalation inbox ----------------------------------------------------
+# Named for what it means to the person, not for what it is to the system: this is
+# the list of things that are stuck on *you*. If it is empty, ShellMate is working.
+@needs_app.command("list")
+def needs_list(project: str | None = typer.Option(None, help="Limit to one project")) -> None:
+    """What is waiting on you."""
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            svc = EscalationService(store, EventBus(store))
+            proj = await store.get_project(project) if project else None
+            items = await svc.inbox(proj.id if proj else None)
+            if not items:
+                return "nothing needs you — ShellMate is working"
+            lines = []
+            for item in items:
+                waited = _ago(item.execution.escalated_at)
+                lines.append(f"{item.id}  {item.title[:40]:40} {item.summary} ({waited})")
+            lines.append("")
+            lines.append("shellmate needs-me show <id>    to see the full context")
+            return "\n".join(lines)
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+@needs_app.command("show")
+def needs_show(execution_id: str = typer.Argument(...)) -> None:
+    """The full context for one escalation, including any drafted reply."""
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            tx = await store.get_task_execution(execution_id)
+            if tx is None:
+                return f"no such task execution: {execution_id}"
+            reason = tx.escalation_reason
+            lines = [f"{tx.title or tx.external_task_id}  [{tx.external_task_id}]",
+                     f"state      {tx.state.value}"
+                     + (f" (was {tx.state_before_escalation.value})"
+                        if tx.state_before_escalation else ""),
+                     f"reason     {HUMAN_READABLE.get(reason, '-') if reason else '-'}",
+                     f"branch     {tx.branch or '-'}",
+                     f"pull req   {tx.pr_url or '-'}",
+                     f"worktree   {tx.worktree_path or '-'}",
+                     "",
+                     tx.escalation_detail or "(no detail recorded)"]
+            if tx.escalation_draft:
+                lines += ["", "── drafted reply — ShellMate will NOT send this ──",
+                          tx.escalation_draft]
+            lines += ["", f"resume:  shellmate needs-me resolve {tx.id} --note \"...\"",
+                      f"drop it: shellmate needs-me cancel {tx.id}"]
+            return "\n".join(lines)
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+@needs_app.command("resolve")
+def needs_resolve(
+    execution_id: str = typer.Argument(...),
+    note: str = typer.Option("", "--note", "-n",
+                             help="What you decided. This is given to the agent as "
+                                  "authoritative guidance — without it, it will "
+                                  "likely get stuck the same way again."),
+) -> None:
+    """Hand the task back to ShellMate, resuming where it stopped."""
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            tx = await store.get_task_execution(execution_id)
+            if tx is None:
+                return f"no such task execution: {execution_id}"
+            if tx.state.value != "NEEDS_HUMAN":
+                return f"{tx.id} is {tx.state.value}, not waiting on you"
+            svc = EscalationService(store, EventBus(store))
+            tx = await svc.resolve(tx, note)
+            return f"{tx.id} resumed as {tx.state.value}"
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+@needs_app.command("cancel")
+def needs_cancel(execution_id: str = typer.Argument(...),
+                 note: str = typer.Option("", "--note", "-n")) -> None:
+    """Stop work on this task. The branch is left alone for you to inspect."""
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            tx = await store.get_task_execution(execution_id)
+            if tx is None:
+                return f"no such task execution: {execution_id}"
+            svc = EscalationService(store, EventBus(store))
+            tx = await svc.cancel(tx, note)
+            return (f"{tx.id} cancelled; branch {tx.branch or '-'} left in place")
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+def _ago(when) -> str:
+    if when is None:
+        return "just now"
+    seconds = (datetime.now().astimezone() - when).total_seconds()
+    if seconds < 90:
+        return "just now"
+    if seconds < 5400:
+        return f"{int(seconds // 60)}m ago"
+    if seconds < 172800:
+        return f"{int(seconds // 3600)}h ago"
+    return f"{int(seconds // 86400)}d ago"
 
 
 # -- daemon ------------------------------------------------------------------

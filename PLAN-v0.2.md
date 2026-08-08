@@ -540,13 +540,13 @@ technical risk; Phase K carries the reality risk.
 - [x] **Tests:** priority ordering; parallel dispatch to the cap; budget pause; quota wall mid-Sprint pauses rather than fails; restart mid-Sprint resumes every in-flight Task; a Task removed from the sprint mid-flight escalates instead of dying; write-back never mutates title/priority/scope
 
 ### Phase G — Human Boundary surfaces *(extended)*
-- [ ] G1 `services/escalation.py`: raise/resolve with reason codes; `NEEDS_HUMAN` as a non-slot-holding wait state
-- [ ] G2 `services/feedback.py`: classify PR comments (§6.5); draft replies; **never auto-post in Team Mode**
-- [ ] G3 Mode setting (`solo` | `team`) and its policy differences
-- [ ] G4 CLI/API: escalation inbox — list, show context and draft, resolve-and-resume
-- [ ] G5 Notifications for every escalation, with the reason and what is needed
-- [ ] G6 Human-boundary guard test: no code path posts to a human or merges in Team Mode
-- [ ] **Tests:** each reason code escalates and resumes correctly; Team Mode drafts but does not send; Solo Mode may post; escalated Tasks free their concurrency slot; a resolved escalation returns to the exact prior state
+- [x] G1 `services/escalation.py`: raise/resolve with reason codes; `NEEDS_HUMAN` as a non-slot-holding wait state
+- [x] G2 `services/feedback.py`: classify PR comments (§6.5); draft replies; **never auto-post in Team Mode**
+- [x] G3 Mode setting (`solo` | `team`) and its policy differences
+- [x] G4 CLI/API: escalation inbox — list, show context and draft, resolve-and-resume
+- [x] G5 Notifications for every escalation, with the reason and what is needed
+- [x] G6 Human-boundary guard test: no code path posts to a human or merges in Team Mode
+- [x] **Tests:** each reason code escalates and resumes correctly; Team Mode drafts but does not send; Solo Mode may post; escalated Tasks free their concurrency slot; a resolved escalation returns to the exact prior state
 
 ### Phase H — Sprint artifacts *(extended with intervention metrics)*
 - [ ] H1 `services/sprint_report.py` reading only the event log

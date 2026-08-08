@@ -40,10 +40,11 @@ from shellmate.core.models import (
     TaskState,
 )
 from shellmate.core.policy import default_budget
-from shellmate.core.ports import Notification, PublishError, StateStore
+from shellmate.core.ports import PublishError, StateStore
 from shellmate.core.scrum import ScrumProvider, ScrumProviderError, SprintRef, TaskRef
 from shellmate.services import subtasks as subtask_svc
 from shellmate.services.bus import EventBus
+from shellmate.services.escalation import EscalationService
 from shellmate.services.notify import Notifier
 from shellmate.services.publish import Publisher
 from shellmate.services.roles import developer_instructions
@@ -78,6 +79,11 @@ class SprintOrchestrator:
         self.notifier = notifier
         self.coordinator = coordinator
         self.publisher = publisher
+        self.escalations = EscalationService(store, bus, notifier)
+        if coordinator is not None:
+            # Share one boundary object so an escalation raised deep in the task
+            # lifecycle reaches the same channels as one raised by drift detection.
+            coordinator.escalations = self.escalations
         # Write-back is opt-in and narrow: execution facts only, never scope.
         self.report_status = report_status
         self._loop_task: asyncio.Task | None = None
@@ -383,19 +389,7 @@ class SprintOrchestrator:
 
     async def _escalate(self, project: Project, tx: TaskExecution,
                         reason: EscalationReason, detail: str) -> None:
-        tx.state_before_escalation = tx.state
-        tx.escalation_reason = reason
-        tx.escalation_detail = detail
-        tx.escalated_at = utcnow()
-        await self._to_task(project, tx, T.NEEDS_HUMAN, detail)
-        await self.bus.publish(PlatformEvent(
-            kind=EventKind.HUMAN_INTERVENTION_REQUIRED, project_id=project.id,
-            data={"task_execution_id": tx.id, "external_task_id": tx.external_task_id,
-                  "reason": reason.value, "detail": detail}))
-        if self.notifier:
-            await self.notifier.notify(Notification(
-                kind="question",
-                text=f"needs you — {tx.title or tx.external_task_id}: {detail}"))
+        await self.escalations.raise_for(tx, reason, detail)
 
     async def _note_pause(self, sx: SprintExecution, reason: str) -> None:
         await self.bus.publish(PlatformEvent(

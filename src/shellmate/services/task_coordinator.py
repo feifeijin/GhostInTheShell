@@ -25,6 +25,7 @@ from shellmate.core.events import EventKind, PlatformEvent, utcnow
 from shellmate.core.models import (
     AgentRole,
     EscalationReason,
+    OperatingMode,
     Project,
     ReviewKind,
     ReviewVerdict,
@@ -38,6 +39,7 @@ from shellmate.core.scrum import SprintRef, TaskRef
 from shellmate.services import review as review_svc
 from shellmate.services import subtasks as subtask_svc
 from shellmate.services.bus import EventBus
+from shellmate.services.escalation import EscalationService, prompt_suffix
 from shellmate.services.ledger import Ledger
 from shellmate.services.pr_loop import PrAction, decide
 from shellmate.services.roles import developer_instructions, reviewer_instructions
@@ -67,10 +69,13 @@ class Advance:
 
 class TaskCoordinator:
     def __init__(self, store: StateStore, bus: EventBus,
-                 vcs: VcsProvider | None = None) -> None:
+                 vcs: VcsProvider | None = None,
+                 escalations: EscalationService | None = None) -> None:
         self.store = store
         self.bus = bus
         self.vcs = vcs
+        # One object owns the Human Boundary; the coordinator only decides *when*.
+        self.escalations = escalations or EscalationService(store, bus)
 
     # -- entry point -------------------------------------------------------
     async def advance(self, project: Project, sx: SprintExecution, tx: TaskExecution,
@@ -127,7 +132,7 @@ class TaskCoordinator:
             return Advance("run", f"next subtask {nxt.id}", role=AgentRole.DEVELOPER,
                            prompt=developer_instructions(
                                task, subtask_svc.for_prompt(nxt),
-                               self._ledger(tx)),
+                               self._ledger(tx)) + prompt_suffix(tx),
                            next_state=T.IN_PROGRESS)
 
         await self._to(project, tx, T.IN_REVIEW, "all subtasks done; reviewing")
@@ -184,7 +189,7 @@ class TaskCoordinator:
                         tx.external_task_id, parsed.parse_error)
         await self._to(project, tx, T.REWORK, f"round {tx.review_iterations}")
         return Advance("run", "rework from findings", role=AgentRole.DEVELOPER,
-                       prompt=review_svc.rework_instructions(parsed),
+                       prompt=review_svc.rework_instructions(parsed) + prompt_suffix(tx),
                        next_state=T.REWORK)
 
     # -- publish and the PR loop -------------------------------------------
@@ -232,7 +237,7 @@ class TaskCoordinator:
             await self._record_pr_findings(cycle, decision)
             return await self._escalate(
                 project, tx, decision.escalation or EscalationReason.NEEDS_HUMAN_DECISION,
-                decision.reason, draft=decision.draft)
+                decision.reason, draft=decision.draft, mode=sx.mode)
 
         if decision.action is PrAction.REWORK:
             await self._record_pr_findings(cycle, decision)
@@ -241,7 +246,7 @@ class TaskCoordinator:
             await self._to(project, tx, T.PR_REWORK, decision.reason)
             parsed = review_svc.from_findings(decision.findings, decision.reason)
             return Advance("run", decision.reason, role=AgentRole.DEVELOPER,
-                           prompt=review_svc.rework_instructions(parsed),
+                           prompt=review_svc.rework_instructions(parsed) + prompt_suffix(tx),
                            next_state=T.PR_REWORK)
 
         if decision.action is PrAction.MERGE:
@@ -296,14 +301,7 @@ class TaskCoordinator:
 
     async def _escalate(self, project: Project, tx: TaskExecution,
                         reason: EscalationReason, detail: str,
-                        draft: str = "") -> Advance:
-        tx.state_before_escalation = tx.state
-        tx.escalation_reason = reason
-        tx.escalation_detail = detail[:1000]
-        tx.escalated_at = utcnow()
-        await self._to(project, tx, T.NEEDS_HUMAN, detail)
-        await self.bus.publish(PlatformEvent(
-            kind=EventKind.HUMAN_INTERVENTION_REQUIRED, project_id=project.id,
-            data={"task_execution_id": tx.id, "external_task_id": tx.external_task_id,
-                  "reason": reason.value, "detail": detail[:500], "draft": draft[:2000]}))
+                        draft: str = "", mode=None) -> Advance:
+        await self.escalations.raise_for(tx, reason, detail, draft,
+                                         mode or OperatingMode.SOLO)
         return Advance("escalate", detail, escalation=reason, next_state=T.NEEDS_HUMAN)

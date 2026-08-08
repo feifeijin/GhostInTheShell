@@ -378,10 +378,11 @@ class SqliteStore:
             " external_task_id, external_url, title, priority, state, branch,"
             " worktree_path, published_branch, pr_url, current_subtask_order,"
             " completed_subtask_ids, review_iterations, pr_review_iterations,"
-            " escalation_reason, escalation_detail, escalated_at, resumed_at,"
+            " escalation_reason, escalation_detail, escalation_draft, human_note,"
+            " escalated_at, resumed_at,"
             " state_before_escalation, usage, error, created_at, updated_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-            " ?, ?, ?, ?)"
+            " ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(sprint_execution_id, external_task_id) DO UPDATE SET"
             " external_url=excluded.external_url, title=excluded.title,"
             " priority=excluded.priority, state=excluded.state, branch=excluded.branch,"
@@ -393,6 +394,8 @@ class SqliteStore:
             " pr_review_iterations=excluded.pr_review_iterations,"
             " escalation_reason=excluded.escalation_reason,"
             " escalation_detail=excluded.escalation_detail,"
+            " escalation_draft=excluded.escalation_draft,"
+            " human_note=excluded.human_note,"
             " escalated_at=excluded.escalated_at, resumed_at=excluded.resumed_at,"
             " state_before_escalation=excluded.state_before_escalation,"
             " usage=excluded.usage, error=excluded.error, updated_at=excluded.updated_at",
@@ -402,7 +405,7 @@ class SqliteStore:
              tx.current_subtask_order, json.dumps(tx.completed_subtask_ids),
              tx.review_iterations, tx.pr_review_iterations,
              tx.escalation_reason.value if tx.escalation_reason else None,
-             tx.escalation_detail,
+             tx.escalation_detail, tx.escalation_draft, tx.human_note,
              _dt(tx.escalated_at) if tx.escalated_at else None,
              _dt(tx.resumed_at) if tx.resumed_at else None,
              tx.state_before_escalation.value if tx.state_before_escalation else None,
@@ -457,6 +460,7 @@ class SqliteStore:
             pr_review_iterations=row["pr_review_iterations"],
             escalation_reason=EscalationReason(reason) if reason else None,
             escalation_detail=row["escalation_detail"],
+            escalation_draft=row["escalation_draft"], human_note=row["human_note"],
             escalated_at=_parse_dt(row["escalated_at"]),
             resumed_at=_parse_dt(row["resumed_at"]),
             state_before_escalation=TaskExecutionState(before) if before else None,
