@@ -77,12 +77,24 @@ class Budget(BaseModel):
     max_gate_retries: int = 2
     max_publish_attempts: int = 3  # transient network failures only; fatals don't retry
 
-    def exceeded_by(self, usage: Usage) -> str | None:
+    def exceeded_by(self, usage: Usage, scope: str = "") -> str | None:
+        """The ceiling this usage broke, phrased for a human, or None.
+
+        ``scope`` names what was measured — "task", "run" — because the same
+        Budget type guards several. A message that says only "tokens 812,000 >
+        budget 800,000" leaves the operator asking *whose* tokens.
+        """
+        where = f"{scope} " if scope else ""
         if self.max_cost_usd is not None and usage.cost_usd > self.max_cost_usd:
-            return f"cost {usage.cost_usd:.2f} USD > budget {self.max_cost_usd:.2f} USD"
+            return (f"{where}cost {usage.cost_usd:.2f} USD > "
+                    f"budget {self.max_cost_usd:.2f} USD")
         if self.max_tokens is not None and (usage.tokens_in + usage.tokens_out) > self.max_tokens:
-            return f"tokens {usage.tokens_in + usage.tokens_out} > budget {self.max_tokens}"
+            return (f"{where}tokens {usage.tokens_in + usage.tokens_out:,} > "
+                    f"budget {self.max_tokens:,}")
         return None
+
+    def is_unlimited(self) -> bool:
+        return self.max_cost_usd is None and self.max_tokens is None
 
 
 class MergePolicy(str, Enum):
@@ -134,6 +146,11 @@ class Task(BaseModel):
     # v0.1 behaviour. A branch name here lets a follow-up task build on the previous
     # one instead of re-deriving its changes from scratch.
     base_ref: str = ""
+    # Per-task ceilings, overriding the configured default. None means "use the
+    # default"; the way to say *no* ceiling on one task is an explicit 0, which
+    # `Budget` reads as unlimited only because nothing can cost less than zero.
+    max_tokens: int | None = None
+    max_cost_usd: float | None = None
     state: TaskState = TaskState.PENDING
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
@@ -323,7 +340,11 @@ class TaskExecution(BaseModel):
     escalated_at: datetime | None = None
     resumed_at: datetime | None = None
     state_before_escalation: TaskExecutionState | None = None
+    #: Everything every Run of this Task has spent — developer, reviewer, each
+    #: retry, each resume after a quota wall. This is the number an operator means
+    #: by "what did this task cost", and the one the task ceiling is checked against.
     usage: Usage = Field(default_factory=Usage)
+    budget: Budget = Field(default_factory=Budget)
     error: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 from datetime import datetime, timedelta
 
-from shellmate.core.models import Budget, Run
+from shellmate.core.models import Budget, Run, Usage
 
 # Provider default quota windows, used when a limit event carries no reset_at.
 DEFAULT_QUOTA_WINDOWS: dict[str, timedelta] = {
@@ -69,8 +69,26 @@ def gates_may_retry(run: Run) -> bool:
 
 
 def budget_violation(run: Run) -> str | None:
-    return run.budget.exceeded_by(run.usage)
+    return run.budget.exceeded_by(run.usage, scope="run")
+
+
+def task_budget_violation(budget: Budget, usage: Usage) -> str | None:
+    """Has a task, across every Run it spawned, spent more than it was allowed?
+
+    Separate from ``budget_violation`` because the two ask different questions and
+    a task routinely outlives the Run that triggers the check: a developer session,
+    a reviewer session, three gate retries and two resumes are one task and six
+    Runs. Checking only the current Run would let a task spend its ceiling once per
+    Run, which for a review loop means several times over.
+    """
+    return budget.exceeded_by(usage, scope="task")
 
 
 def default_budget() -> Budget:
+    """A budget with no ceiling.
+
+    Kept for callers that genuinely have no configuration to hand — tests, and the
+    adoption path for Runs created before budgets were configurable. Production
+    callers build theirs from ``BudgetConfig`` instead; see services/config.py.
+    """
     return Budget()

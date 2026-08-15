@@ -8,6 +8,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from shellmate.core.models import Budget, SprintBudget
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:  # pragma: no cover - exercised on 3.10 CI
@@ -31,6 +33,19 @@ log_level = "INFO"
 # Unattended agents: "acceptEdits" is the safer default; "bypassPermissions"
 # removes all friction and all guardrails. Choose deliberately.
 permission_mode = "acceptEdits"
+
+[budget]
+# What unattended work may spend. Unset means unlimited, which is a choice rather
+# than a default — an agent that runs while you sleep has no other reason to stop.
+#
+# A task ceiling covers every run the task spawns: developer, reviewer, each gate
+# retry, each resume after a quota wall. Hitting it stops that task and tells you;
+# the branch and every checkpoint survive, so you can raise the ceiling and resume.
+max_tokens = 400_000               # per task
+# max_cost_usd = 5.00              # per task, at list API prices
+# run_max_tokens = 150_000         # one agent session; keep below the task ceiling
+# sprint_max_tokens = 2_000_000    # reaching this pauses dispatch, not work in flight
+# sprint_max_cost_usd = 25.00
 
 [scrum]
 # Off by default. Set a provider to let ShellMate run a whole sprint: it reads the
@@ -117,6 +132,87 @@ class IdentityConfig(BaseModel):
     roles: dict[str, str] = Field(default_factory=dict)
 
 
+class BudgetConfig(BaseModel):
+    """Ceilings on what unattended work may spend.
+
+    ShellMate shipped with none of these set, on the theory that a ceiling is a
+    policy choice and the tool should not guess. That was wrong in a specific way:
+    the thing being metered is an agent that runs while you sleep, and "no ceiling"
+    is not a neutral default — it is the most expensive one. A first sprint hit the
+    quota wall twice on a task that a human ran to completion in one sitting.
+
+    Three scopes, deliberately:
+
+    - ``max_tokens`` / ``max_cost_usd`` cap **one task**, summed across every Run it
+      spawns: the developer, the reviewer, each gate retry, each resume after a
+      quota wall. This is the number people mean by "what did this task cost".
+    - ``run_*`` cap a single agent session. Lower than the task cap by design — one
+      session going strange should stop before it eats the whole task's allowance.
+    - ``sprint_*`` cap the sprint. Reaching it pauses *dispatch*; work already
+      started is allowed to finish, because killing something already paid for to
+      save money is the wrong trade.
+
+    Setting a scope to ``None`` leaves it unlimited. That remains possible, and
+    remains a choice you have to make in writing.
+    """
+
+    max_tokens: int | None = None
+    max_cost_usd: float | None = None
+    run_max_tokens: int | None = None
+    run_max_cost_usd: float | None = None
+    sprint_max_tokens: int | None = None
+    sprint_max_cost_usd: float | None = None
+    # Retry ceilings were already per-Run and already enforced; they live here now
+    # so every "how much may this spend" knob is in one place.
+    max_attempts: int = 2
+    max_gate_retries: int = 2
+
+    def run_budget(self, *, max_tokens: int | None = None,
+                   max_cost_usd: float | None = None) -> Budget:
+        """The ceiling for one agent session.
+
+        A per-task override passed here applies to the session too: asking for a
+        task cap of 50k while a stale 200k run cap sits underneath it would let a
+        single session outspend the task it belongs to.
+        """
+        return Budget(
+            max_tokens=max_tokens if max_tokens is not None else (
+                self.run_max_tokens if self.run_max_tokens is not None else self.max_tokens),
+            max_cost_usd=max_cost_usd if max_cost_usd is not None else (
+                self.run_max_cost_usd if self.run_max_cost_usd is not None
+                else self.max_cost_usd),
+            max_attempts=self.max_attempts,
+            max_gate_retries=self.max_gate_retries,
+        )
+
+    def task_budget(self, *, max_tokens: int | None = None,
+                    max_cost_usd: float | None = None) -> Budget:
+        """The ceiling across every Run belonging to one task."""
+        return Budget(
+            max_tokens=max_tokens if max_tokens is not None else self.max_tokens,
+            max_cost_usd=max_cost_usd if max_cost_usd is not None else self.max_cost_usd,
+            max_attempts=self.max_attempts,
+            max_gate_retries=self.max_gate_retries,
+        )
+
+    def sprint_budget(self) -> SprintBudget:
+        return SprintBudget(max_tokens=self.sprint_max_tokens,
+                            max_cost_usd=self.sprint_max_cost_usd)
+
+    def describe(self) -> str:
+        """One line, for `shellmate status` — an unset ceiling should be visible."""
+        def fmt(tokens: int | None, cost: float | None) -> str:
+            parts = []
+            if tokens is not None:
+                parts.append(f"{tokens:,} tok")
+            if cost is not None:
+                parts.append(f"${cost:.2f}")
+            return " / ".join(parts) if parts else "unlimited"
+        return (f"task {fmt(self.max_tokens, self.max_cost_usd)}"
+                f" · run {fmt(self.run_budget().max_tokens, self.run_budget().max_cost_usd)}"
+                f" · sprint {fmt(self.sprint_max_tokens, self.sprint_max_cost_usd)}")
+
+
 class Config(BaseModel):
     data_dir: str = "~/.local/share/shellmate"
     max_concurrent: int = 2
@@ -133,6 +229,7 @@ class Config(BaseModel):
     ci_poll_s: float = 60.0
     scrum: ScrumConfig = Field(default_factory=lambda: ScrumConfig())
     identity: IdentityConfig = Field(default_factory=lambda: IdentityConfig())
+    budget: BudgetConfig = Field(default_factory=lambda: BudgetConfig())
     # Saved prompts, so the useful chat command is short: `task myapp /bug it 500s`.
     templates: dict[str, dict] = Field(default_factory=dict)
     resume_jitter_s: tuple[float, float] = (30.0, 180.0)

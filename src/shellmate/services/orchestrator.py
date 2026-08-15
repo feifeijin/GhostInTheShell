@@ -24,14 +24,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import TYPE_CHECKING
 
 from shellmate.core import fsm
 from shellmate.core.events import EventKind, PlatformEvent, utcnow
 from shellmate.core.models import (
     AgentRole,
+    Budget,
     EscalationReason,
     Project,
     Run,
+    SprintBudget,
     SprintExecution,
     SprintExecutionState,
     Task,
@@ -61,6 +64,9 @@ from shellmate.services.sprint_plan import (
 from shellmate.services.task_coordinator import TaskCoordinator
 from shellmate.services.task_workspace import TaskWorkspace
 
+if TYPE_CHECKING:  # pragma: no cover
+    from shellmate.services.config import BudgetConfig
+
 log = logging.getLogger(__name__)
 
 T = TaskExecutionState
@@ -73,7 +79,9 @@ class SprintOrchestrator:
                  report_status: bool = False,
                  coordinator: TaskCoordinator | None = None,
                  publisher: Publisher | None = None,
-                 artifacts_dir: str | None = None) -> None:
+                 artifacts_dir: str | None = None,
+                 budget: BudgetConfig | None = None) -> None:
+        self.budget = budget
         self.store = store
         self.bus = bus
         self.provider = provider
@@ -266,7 +274,11 @@ class SprintOrchestrator:
             tx = TaskExecution(sprint_execution_id=sx.id, project_id=project.id,
                                provider=self.provider.name, external_task_id=task.id,
                                external_url=task.url, title=task.title,
-                               priority=task.priority, state=T.DISCOVERED)
+                               priority=task.priority, state=T.DISCOVERED,
+                               # Fixed at discovery, so raising the configured
+                               # default later does not silently widen a ceiling a
+                               # task is already running against.
+                               budget=self._task_budget())
             await self.store.upsert_task_execution(tx)
             executions.append(tx)
             await self.bus.publish(PlatformEvent(
@@ -317,6 +329,31 @@ class SprintOrchestrator:
             await self._report(task, "in progress",
                                f"ShellMate started work on branch {tx.branch}")
 
+    def _run_budget(self, tx: TaskExecution) -> Budget:
+        """The ceiling for one session inside a task.
+
+        Capped by whatever the task has left, not just by the configured session
+        ceiling: a task 90% through its allowance must not hand its reviewer a full
+        fresh session budget. The task ceiling is still checked independently — this
+        only stops a session being *started* with more headroom than the task has.
+        """
+        base = self.budget.run_budget() if self.budget else default_budget()
+        if tx.budget.is_unlimited():
+            return base
+        spent = tx.usage.tokens_in + tx.usage.tokens_out
+        if tx.budget.max_tokens is not None:
+            remaining = max(0, tx.budget.max_tokens - spent)
+            base.max_tokens = (remaining if base.max_tokens is None
+                               else min(base.max_tokens, remaining))
+        if tx.budget.max_cost_usd is not None:
+            remaining_usd = max(0.0, tx.budget.max_cost_usd - tx.usage.cost_usd)
+            base.max_cost_usd = (remaining_usd if base.max_cost_usd is None
+                                 else min(base.max_cost_usd, remaining_usd))
+        return base
+
+    def _task_budget(self) -> Budget:
+        return self.budget.task_budget() if self.budget else default_budget()
+
     async def _spawn_run(self, project: Project, tx: TaskExecution, task: TaskRef,
                          role: AgentRole, title: str, prompt: str = "") -> Run:
         """Create the work order + Run. The Scheduler picks the Run up from here."""
@@ -327,7 +364,7 @@ class SprintOrchestrator:
         await self.store.add_task(order)
 
         run = Run(task_id=order.id, project_id=project.id,
-                  agent=project.default_agent, budget=default_budget(),
+                  agent=project.default_agent, budget=self._run_budget(tx),
                   role=role, task_execution_id=tx.id,
                   external_subtask_id=None,
                   branch=tx.branch, worktree_path=tx.worktree_path)
@@ -374,7 +411,9 @@ class SprintOrchestrator:
             return found
         sx = SprintExecution(project_id=project.id, provider=self.provider.name,
                              external_sprint_id=sprint.id, sprint_name=sprint.name,
-                             sprint_goal=sprint.goal, started_at=utcnow())
+                             sprint_goal=sprint.goal, started_at=utcnow(),
+                             budget=(self.budget.sprint_budget() if self.budget
+                                     else SprintBudget()))
         await self.store.upsert_sprint_execution(sx)
         await self.bus.publish(PlatformEvent(
             kind=EventKind.SPRINT_STARTED, project_id=project.id,

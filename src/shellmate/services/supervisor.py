@@ -25,13 +25,14 @@ from enum import Enum
 
 from shellmate.core import fsm
 from shellmate.core.events import AgentEvent, AgentEventType, EventKind, PlatformEvent, utcnow
-from shellmate.core.models import DesiredState, Run, RunState, TaskState
+from shellmate.core.models import Budget, DesiredState, Run, RunState, TaskState
 from shellmate.core.policy import (
     budget_violation,
     gates_may_retry,
     is_fatal,
     remedy_for,
     should_retry,
+    task_budget_violation,
 )
 from shellmate.core.ports import (
     AgentCapability,
@@ -113,6 +114,10 @@ class RunSupervisor:
         self._gate_summary: str = ""
         #: Files the gates themselves changed. Excluded from the final commit.
         self._gate_artifacts: set[str] = set()
+        #: The ceiling for the *task* this run belongs to, and where to roll usage
+        #: up to. Loaded once per session; None means no task-level ceiling.
+        self._task_budget: Budget | None = None
+        self._sprint_execution_id: str | None = None
 
     # -- plumbing ----------------------------------------------------------
     async def _to(self, run: Run, new_state: RunState, note: str = "") -> None:
@@ -264,6 +269,7 @@ class RunSupervisor:
                     gate_feedback=self._gate_feedback)
             self._answer = None
             self._gate_feedback = None
+            await self._load_task_budget(run)
             await self._start_session(run, task, project, adapter, instructions, resume_sid)
 
         outcome = await self._consume_stretch(run, adapter)
@@ -538,11 +544,20 @@ class RunSupervisor:
                                          in adapter.capabilities)
                 await self.d.store.update_run(run)
             elif ev.type is AgentEventType.USAGE:
-                run.usage.add(tokens_in=int(ev.data.get("tokens_in", 0)),
-                              tokens_out=int(ev.data.get("tokens_out", 0)),
-                              cost_usd=float(ev.data.get("cost_usd", 0.0)))
+                tokens_in = int(ev.data.get("tokens_in", 0))
+                tokens_out = int(ev.data.get("tokens_out", 0))
+                cost_usd = float(ev.data.get("cost_usd", 0.0))
+                run.usage.add(tokens_in=tokens_in, tokens_out=tokens_out,
+                              cost_usd=cost_usd)
                 await self.d.store.update_run(run)
-                violation = budget_violation(run)
+                # Two ceilings, checked in order of scope. The run ceiling stops one
+                # session going strange; the task ceiling stops a task whose total
+                # has crept past its allowance across several sessions — a review
+                # loop is many Runs, and checking only this one would grant the full
+                # allowance once per Run.
+                violation = (budget_violation(run)
+                             or await self._task_budget_violation(
+                                 run, tokens_in, tokens_out, cost_usd))
                 if violation:
                     self._last_event = AgentEvent.error(
                         ev.agent, ev.session_id, error_class="budget_exceeded",
@@ -556,6 +571,40 @@ class RunSupervisor:
                 outcome = _VERDICTS[ev.type]
                 self._last_event = ev
         return outcome or Outcome.ENDED
+
+    async def _task_budget_violation(self, run: Run, tokens_in: int, tokens_out: int,
+                                     cost_usd: float) -> str | None:
+        """Roll this session's spend up to its task and sprint, then check the total.
+
+        A v0.1 queue task has no TaskExecution, so there is nothing to roll up and
+        the Run ceiling is the whole story — one Run is the whole task there.
+        """
+        if not run.task_execution_id:
+            return None
+        total = await self.d.store.add_usage(
+            task_execution_id=run.task_execution_id,
+            sprint_execution_id=self._sprint_execution_id,
+            tokens_in=tokens_in, tokens_out=tokens_out, cost_usd=cost_usd)
+        if total is None or self._task_budget is None:
+            return None
+        return task_budget_violation(self._task_budget, total)
+
+    async def _load_task_budget(self, run: Run) -> None:
+        """Cache the task's ceiling once per session rather than per usage event.
+
+        The ceiling is set when the task starts and does not change under us; the
+        *usage* is what moves, and that is read fresh on every check.
+        """
+        self._task_budget = None
+        self._sprint_execution_id = None
+        if not run.task_execution_id:
+            return
+        tx = await self.d.store.get_task_execution(run.task_execution_id)
+        if tx is None:
+            return
+        self._sprint_execution_id = tx.sprint_execution_id
+        if not tx.budget.is_unlimited():
+            self._task_budget = tx.budget
 
     async def _stop_session(self) -> None:
         if self._session is not None:

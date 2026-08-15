@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import TYPE_CHECKING
 
 from shellmate.core import fsm
 from shellmate.core.events import EventKind, PlatformEvent
-from shellmate.core.models import Run, RunState, TaskState
+from shellmate.core.models import Budget, Run, RunState, Task, TaskState
 from shellmate.core.policy import default_budget
 from shellmate.services.supervisor import Deps, RunSupervisor
+
+if TYPE_CHECKING:  # pragma: no cover - import cycle: config imports nothing of ours
+    from shellmate.services.config import BudgetConfig
 
 log = logging.getLogger(__name__)
 
@@ -24,10 +28,15 @@ WORKING_STATES = [RunState.QUEUED, RunState.PREPARING, RunState.RUNNING,
 
 
 class Scheduler:
-    def __init__(self, deps: Deps, max_concurrent: int = 2, tick_s: float = 1.0) -> None:
+    def __init__(self, deps: Deps, max_concurrent: int = 2, tick_s: float = 1.0,
+                 budget: BudgetConfig | None = None) -> None:
         self.d = deps
         self.max_concurrent = max_concurrent
         self.tick_s = tick_s
+        #: Where a queued task's ceiling comes from when the task does not set one.
+        #: Absent, every Run is unlimited — which is what shipped, and what let an
+        #: overnight run spend until the provider's quota stopped it.
+        self.budget = budget
         self._supervisors: dict[str, asyncio.Task] = {}
         self._loop_task: asyncio.Task | None = None
         self._stopping = False
@@ -77,6 +86,18 @@ class Scheduler:
         self._supervisors[run_id] = asyncio.create_task(
             sup.run_loop(), name=f"supervisor:{run_id}")
 
+    def _budget_for(self, task: Task) -> Budget:
+        """A queued task's ceiling: its own override, else the configured default.
+
+        A queue task spawns exactly one Run, so its Run ceiling *is* its task
+        ceiling. The sprint path differs — there a task is many Runs — which is why
+        that path also carries a ceiling on the TaskExecution.
+        """
+        if self.budget is None:
+            return default_budget()
+        return self.budget.run_budget(max_tokens=task.max_tokens,
+                                      max_cost_usd=task.max_cost_usd)
+
     async def _working_count(self) -> int:
         runs = await self.d.store.list_runs(states=WORKING_STATES)
         return len([r for r in runs if r.id in self._supervisors])
@@ -112,7 +133,7 @@ class Scheduler:
                 continue
             agent = task.agent or project.default_agent
             run = Run(task_id=task.id, project_id=project.id, agent=agent,
-                      budget=default_budget())
+                      budget=self._budget_for(task))
             task.state = TaskState.RUNNING
             await self.d.store.update_task(task)
             await self.d.store.add_run(run)

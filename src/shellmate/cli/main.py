@@ -22,7 +22,7 @@ from shellmate.core.models import (
     TaskState,
 )
 from shellmate.core.ports import InboundCommand
-from shellmate.services import pidfile, sprint_report
+from shellmate.services import pidfile, reset, sprint_report
 from shellmate.services.approval import ApprovalService
 from shellmate.services.archive import Archiver, ArchiveRefused
 from shellmate.services.bus import EventBus
@@ -116,6 +116,9 @@ def init(path: str | None = typer.Option(None, help="Config file to create")) ->
 def status() -> None:
     """Overview of tasks and in-flight runs."""
     typer.echo(_run(_steer("status", [])))
+    # Shown on every status because an absent ceiling is the kind of thing you want
+    # to notice before an overnight run, not after one.
+    typer.echo(f"budget: {_cfg().budget.describe()}")
 
 
 # -- project -----------------------------------------------------------------
@@ -214,6 +217,12 @@ def task_submit(
         None, "--base",
         help="Branch to start from (default: the project's HEAD). Use a previous "
              "run's branch to build on top of it instead of starting over."),
+    max_tokens: int | None = typer.Option(
+        None, "--max-tokens",
+        help="Stop this task after N tokens (default: [budget] max_tokens)."),
+    max_cost: float | None = typer.Option(
+        None, "--max-cost",
+        help="Stop this task after N USD, at list API prices."),
 ) -> None:
     """Queue a task; the daemon dispatches it when capacity and quota allow."""
     async def go() -> str:
@@ -231,10 +240,19 @@ def task_submit(
                         f"no branch '{base}' in {proj.path} — "
                         f"`git -C {proj.path} branch` to see what is there")
             task = Task(project_id=proj.id, title=title or prompt[:60], prompt=prompt,
-                        agent=agent, priority=priority, base_ref=base or "")
+                        agent=agent, priority=priority, base_ref=base or "",
+                        max_tokens=max_tokens, max_cost_usd=max_cost)
             await store.add_task(task)
             where = f" from {base}" if base else ""
-            return f"queued {task.id} on '{proj.name}'{where} (priority {priority})"
+            ceiling = _cfg().budget.run_budget(max_tokens=max_tokens,
+                                               max_cost_usd=max_cost)
+            cap = ("uncapped" if ceiling.is_unlimited() else
+                   " / ".join(p for p in (
+                       f"{ceiling.max_tokens:,} tok" if ceiling.max_tokens else "",
+                       f"${ceiling.max_cost_usd:.2f}" if ceiling.max_cost_usd else "")
+                       if p))
+            return (f"queued {task.id} on '{proj.name}'{where} "
+                    f"(priority {priority}, {cap})")
         finally:
             await store.close()
     typer.echo(_run(go()))
@@ -568,6 +586,39 @@ def stop(
     typer.echo(str(result))
     if result.found and not result.stopped and not now:
         typer.echo("  `shellmate stop --now` if you need it gone this second")
+
+
+@app.command("reset")
+def reset_cmd(
+    yes: bool = typer.Option(False, "--yes", "-y",
+                             help="Actually do it. Without this, prints the plan."),
+) -> None:
+    """Throw away everything ShellMate created, so the next test starts clean.
+
+    Removes the worktrees, the branches this database says ShellMate made, and the
+    database itself. Leaves your repository alone — including .shellmate/sprint.yaml,
+    which is your sprint definition rather than an execution of it.
+
+    Branches that were pushed are kept and listed: deleting the local copy of
+    something a colleague may be reviewing is not cleanup.
+    """
+    async def go() -> tuple[str, object]:
+        cfg = _cfg()
+        store = await _open_store(cfg)
+        try:
+            p = await reset.plan(store, str(cfg.data_path))
+            if not yes or p.blocked or p.is_empty:
+                return reset.render(p), p
+        finally:
+            await store.close()
+        # The store is closed before the file is deleted: unlinking a database with
+        # an open connection leaves the WAL behind and the next open half-recovers it.
+        return "\n".join(await reset.apply(p, str(cfg.data_path))), p
+
+    text, p = _run(go())
+    typer.echo(text)
+    if yes and not getattr(p, "blocked", "") and not getattr(p, "is_empty", True):
+        typer.echo("\nre-register your projects with `shellmate project add ...`")
 
 
 # -- approvals ---------------------------------------------------------------

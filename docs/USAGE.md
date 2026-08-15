@@ -284,6 +284,60 @@ mid-stretch is the thing spending your quota. `stop` signals the process directl
 `--now` loses work since the last checkpoint. The branch and every earlier
 checkpoint survive, always.
 
+## 5d. Set a ceiling
+
+```toml
+# ~/.config/shellmate/config.toml
+[budget]
+max_tokens = 400_000        # per task
+# max_cost_usd = 5.00       # per task, at list API prices
+# run_max_tokens = 150_000  # one agent session; keep below the task ceiling
+# sprint_max_tokens = 2_000_000
+```
+
+```bash
+shellmate task submit myapp "fix the flaky test" --max-tokens 50_000
+shellmate status            # shows the ceiling, set or not
+```
+
+Unset means unlimited, and unlimited is not a neutral default — the thing being
+metered runs while you sleep and has no other reason to stop. Before this existed,
+ShellMate's ceiling was whatever your provider's quota happened to be.
+
+**A task ceiling is not a session ceiling.** One task is a developer session, a
+reviewer session, a gate retry and however many resumes a quota wall forces. The
+task ceiling covers all of them together; that is the number you mean when you ask
+what a task cost. `run_max_tokens` bounds any single session underneath it, and a
+session never starts with more headroom than the task has left.
+
+Hitting the ceiling stops that task and tells you why. It is not retried — a budget
+is your decision, not a transient failure. The branch and every checkpoint survive,
+so raising the ceiling and resuming picks up where it stopped.
+
+A sprint ceiling behaves differently on purpose: reaching it pauses *dispatch* while
+letting work already in flight finish. Killing something you have already paid for
+to save money is the wrong trade.
+
+## 5e. Starting over
+
+```bash
+shellmate reset             # shows what it would remove
+shellmate reset --yes       # does it
+```
+
+Removes the worktrees, the branches ShellMate created, and the database — so the
+next test starts from nothing. The deletion list comes from the database rather than
+from a name pattern, which is the whole safety argument: a branch called
+`agent/sprint-32/rs-1` that ShellMate has no record of creating is somebody's work
+and is left alone.
+
+Never touched: your repository, its own branches, and `.shellmate/sprint.yaml` —
+that file is your sprint definition, not an execution of it. Branches that were
+pushed are kept and listed with the command to remove them, because someone may be
+reviewing one.
+
+Refuses to run while the daemon is up: `shellmate stop` first.
+
 ## 6. Ask me before you push
 
 ```bash

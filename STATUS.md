@@ -15,21 +15,28 @@
 > exists and passes the same contract suite as the file provider — but has never
 > touched a real ADO organisation. `bash scripts/test-v02.sh sprint` runs a whole
 > sprint unattended in ~20 seconds.
-> Last verified: **513 tests green**, ruff clean
+>
+> **Budgets are wired (2026-08-15).** `[budget] max_tokens` bounds a task across
+> every Run it spawns; `shellmate reset` clears a test run without touching your
+> repo. Both were prerequisites for testing again after the first sprint spent two
+> quota windows without finishing.
+> Last verified: **557 tests green**, ruff clean
 
 ## ▶️ Next action — **yours, not mine**
 
-> Everything left needs credentials or a real agent, which I do not have:
+> **Second real sprint on ResumeSpyWeb.** Everything needed for it is now in:
 >
-> 1. **Run a real sprint on ResumeSpyWeb** with the file provider and Claude Code.
->    Write `.shellmate/sprint.yaml`, set `[scrum] provider = "file"`, start the
->    daemon. Everything so far is proven against a *mock* agent — this is the
->    equivalent of the run that found the quota-verdict bug in v0.1.
-> 2. `bash scripts/test-v02.sh publish` — the live push+PR path, still never run.
-> 3. Point the ADO provider at your organisation (`docs/azure-devops.md`). Expect
->    at least one field to come back differently than documented.
+> 1. Reinstall: `.venv/bin/pip install '.[claude,api]' --force-reinstall --no-deps`
+> 2. `shellmate stop` → `shellmate reset --yes` (clears the first run's worktrees,
+>    branches and database; leaves `.shellmate/sprint.yaml` alone)
+> 3. Re-register with `--share node_modules`, set `[budget] max_tokens` and
+>    `[scrum] max_concurrent_tasks = 1`
+> 4. `shellmate sprint plan --no-prompts` — costs nothing, shows what would happen
+> 5. Start the daemon
 >
-> Then **K2**, the ADO `VcsProvider` — pull requests still go through GitHub.
+> Also still outstanding, both needing credentials I do not have:
+> `bash scripts/test-v02.sh publish` (live push+PR, never run), and pointing the ADO
+> provider at your organisation. Then **K2**, the ADO `VcsProvider`.
 
 ---
 
@@ -95,6 +102,7 @@ Newest first. One line per working session — what changed, and what it cost us
 
 | Date | What happened |
 |---|---|
+| 2026-08-15 | **A ceiling that exists, and a way to start over.** `Budget.exceeded_by` had worked since v0.1 and was called on every usage event — but `default_budget()` returned an empty `Budget()`, so every ceiling was `None` and the check was a no-op. ShellMate's real limit was whatever the provider's quota happened to be. Wiring `[budget]` through found the more interesting bug underneath: **a run ceiling is not a task ceiling.** One task is a developer session, a reviewer session, gate retries and every resume after a quota wall; checking only the current Run grants the full allowance once per Run. So the ceiling lives on the TaskExecution and is checked against a total rolled up from every Run. That total then had to be incremented *in SQL* — two runs of a sprint spend concurrently, and a Python-side read-modify-write loses whichever write lands first. Same reason `usage` was removed from both upsert statements: an ordinary state write from a stale in-memory copy would rewind the total every tick, and a ceiling computed from a number that drifts downward is not a ceiling. Also `shellmate reset`, because testing an agent means throwing its work away and doing it again — it deletes only what the *database* says ShellMate created, never what merely looks like it, and never `.shellmate/sprint.yaml`. +43 tests, 557 total |
 | 2026-08-13 | **The five things the first real sprint exposed.** One run against ResumeSpyWeb found more than the 489 tests that existed at the time — because the suite proved the machinery, and the machinery was fine. What was wrong was everything it assumed about the world it ran in. (1) **No way to stop.** `run cancel` writes an intent a supervisor honours *between* stretches; useless when the agent mid-stretch is spending the quota. `shellmate stop [--now]` signals the process. Writing it found a second bug immediately: the first `killpg` killed pytest mid-suite, so it now refuses to kill its own process group. (2) **Worktrees have no toolchain** — git shares `.git`, not gitignored files, so `node_modules` was absent and no gate could run. `--share node_modules` symlinks it in. (3) **The agent was never told the rules** and discovered by denial, four times, that it could not install or commit. (4) **Exit 127 was reported as a code failure**, sending it to fix a defect that did not exist. Gates now distinguish environment from code and escalate. (5) **Gate-generated files were committed** — 24 lines of regenerated sitemap in a diff a human had to review. 513 tests |
 | 2026-08-11 | **`sprint plan` — a dry run for zero tokens.** The expensive question about an autonomous system is not "does it run?" but "is it about to do the right thing?", and the only way to find out used to be spending a quota window on the answer. `sprint plan` reads the sprint, reconciles, decides, derives the branch name and prints the exact developer and reviewer prompts — then stops. Strictly read-only, proved by a test that compares the database byte for byte, which means it is safe to run against a live sprint while the daemon works. This is only possible because Phase F put the decisions in pure functions: the dry run borrows the thinking without the doing. It reports a *session floor* rather than a token estimate — sessions are countable, tokens are not, and a made-up number would be trusted because it looks precise. +15 tests, 488 total |
 | 2026-08-08 | **The approval gate — v0.3 code-complete.** `WAITING_APPROVAL` had been in the FSM since v0.1, unused, because until publishing existed there was nothing worth stopping for. The gate is on pushing and *only* pushing: everything before it happens in a private worktree on a branch nobody can see and is undone by `git branch -D`, while a push lands in a colleague's notifications and spends someone's CI minutes. Gating anything earlier produces the failure that kills approval systems — so many prompts that the human approves reflexively. Denial completes the run rather than failing it: the operator has exactly what they'd have had, minus a push they didn't want, and recording it as FAILED would be a lie that pollutes every metric. It fails closed too: a project that asked to be asked is never published because the daemon forgot to wire the service. 461 tests |
@@ -149,7 +157,7 @@ GhostInTheShell/            # ShellMate source (this repo)
 .venv/bin/pip install '.[claude,api]' --force-reinstall --no-deps
 
 # tests
-PYTHONPATH=src .venv/bin/pytest -q          # 122 tests, ~6s
+PYTHONPATH=src .venv/bin/pytest -q          # 557 tests, ~40s
 .venv/bin/ruff check src tests
 
 # demos / acceptance

@@ -139,10 +139,10 @@ class SqliteStore:
     async def add_task(self, task: Task) -> None:
         await self.db.execute(
             "INSERT INTO tasks(id, project_id, title, prompt, agent, priority, state,"
-            " base_ref, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " base_ref, max_tokens, max_cost_usd, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (task.id, task.project_id, task.title, task.prompt, task.agent, task.priority,
-             task.state.value, task.base_ref,
+             task.state.value, task.base_ref, task.max_tokens, task.max_cost_usd,
              _dt(task.created_at), _dt(task.updated_at)))
         await self.db.commit()
 
@@ -165,9 +165,10 @@ class SqliteStore:
         task.updated_at = datetime.now().astimezone()
         await self.db.execute(
             "UPDATE tasks SET title=?, prompt=?, agent=?, priority=?, state=?,"
-            " base_ref=?, updated_at=? WHERE id=?",
+            " base_ref=?, max_tokens=?, max_cost_usd=?, updated_at=? WHERE id=?",
             (task.title, task.prompt, task.agent, task.priority, task.state.value,
-             task.base_ref, _dt(task.updated_at), task.id))
+             task.base_ref, task.max_tokens, task.max_cost_usd,
+             _dt(task.updated_at), task.id))
         await self.db.commit()
 
     async def next_pending_task(self) -> Task | None:
@@ -182,6 +183,7 @@ class SqliteStore:
         return Task(id=row["id"], project_id=row["project_id"], title=row["title"],
                     prompt=row["prompt"], agent=row["agent"], priority=row["priority"],
                     state=TaskState(row["state"]), base_ref=row["base_ref"],
+                    max_tokens=row["max_tokens"], max_cost_usd=row["max_cost_usd"],
                     created_at=_parse_dt(row["created_at"]),
                     updated_at=_parse_dt(row["updated_at"]))
 
@@ -340,7 +342,9 @@ class SqliteStore:
             " sprint_name=excluded.sprint_name, sprint_goal=excluded.sprint_goal,"
             " state=excluded.state, mode=excluded.mode,"
             " max_concurrent_tasks=excluded.max_concurrent_tasks,"
-            " budget=excluded.budget, usage=excluded.usage,"
+            # `usage` is absent here for the same reason it is absent from the
+            # task_execution upsert: add_usage() owns it, and it increments in SQL.
+            " budget=excluded.budget,"
             " started_at=excluded.started_at, closed_at=excluded.closed_at,"
             " updated_at=excluded.updated_at",
             (sx.id, sx.project_id, sx.provider, sx.external_sprint_id, sx.sprint_name,
@@ -403,9 +407,9 @@ class SqliteStore:
             " completed_subtask_ids, review_iterations, pr_review_iterations,"
             " escalation_reason, escalation_detail, escalation_draft, human_note,"
             " escalated_at, resumed_at,"
-            " state_before_escalation, usage, error, created_at, updated_at)"
+            " state_before_escalation, usage, budget, error, created_at, updated_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-            " ?, ?, ?, ?, ?, ?)"
+            " ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(sprint_execution_id, external_task_id) DO UPDATE SET"
             " external_url=excluded.external_url, title=excluded.title,"
             " priority=excluded.priority, state=excluded.state, branch=excluded.branch,"
@@ -421,7 +425,13 @@ class SqliteStore:
             " human_note=excluded.human_note,"
             " escalated_at=excluded.escalated_at, resumed_at=excluded.resumed_at,"
             " state_before_escalation=excluded.state_before_escalation,"
-            " usage=excluded.usage, error=excluded.error, updated_at=excluded.updated_at",
+            # `usage` is deliberately absent: it is only ever changed by add_usage(),
+            # which increments in SQL. Writing it here from an in-memory copy would
+            # let a caller holding a tx read seconds ago silently erase the tokens a
+            # concurrent Run spent in between — and the whole point of a ceiling is
+            # that the number it guards is not quietly wrong.
+            " budget=excluded.budget,"
+            " error=excluded.error, updated_at=excluded.updated_at",
             (tx.id, tx.sprint_execution_id, tx.project_id, tx.provider,
              tx.external_task_id, tx.external_url, tx.title, tx.priority, tx.state.value,
              tx.branch, tx.worktree_path, tx.published_branch, tx.pr_url,
@@ -432,9 +442,48 @@ class SqliteStore:
              _dt(tx.escalated_at) if tx.escalated_at else None,
              _dt(tx.resumed_at) if tx.resumed_at else None,
              tx.state_before_escalation.value if tx.state_before_escalation else None,
-             tx.usage.model_dump_json(), tx.error,
+             tx.usage.model_dump_json(), tx.budget.model_dump_json(), tx.error,
              _dt(tx.created_at), _dt(tx.updated_at)))
         await self.db.commit()
+
+    async def add_usage(self, *, task_execution_id: str | None = None,
+                        sprint_execution_id: str | None = None,
+                        tokens_in: int = 0, tokens_out: int = 0,
+                        cost_usd: float = 0.0) -> Usage | None:
+        """Add one session's spend to a task's running total, and its sprint's.
+
+        Incremented in SQL rather than read-modify-written in Python, because two
+        Runs of the same sprint spend concurrently — a developer on one task and a
+        reviewer on another — and the last writer of a Python-side sum would erase
+        the other's tokens. A ceiling computed from a number that drifts downward
+        under load is not a ceiling.
+
+        Returns the task's new total, so the caller can check it against the
+        ceiling without a second read.
+        """
+        if not tokens_in and not tokens_out and not cost_usd:
+            return None
+        bump = (" usage = json_set(usage,"
+                " '$.tokens_in',  COALESCE(json_extract(usage, '$.tokens_in'),  0) + ?,"
+                " '$.tokens_out', COALESCE(json_extract(usage, '$.tokens_out'), 0) + ?,"
+                " '$.cost_usd',   COALESCE(json_extract(usage, '$.cost_usd'),   0) + ?)")
+        args = (tokens_in, tokens_out, cost_usd)
+        if sprint_execution_id:
+            await self.db.execute(
+                f"UPDATE sprint_executions SET{bump} WHERE id = ?",
+                (*args, sprint_execution_id))
+        total: Usage | None = None
+        if task_execution_id:
+            await self.db.execute(
+                f"UPDATE task_executions SET{bump} WHERE id = ?",
+                (*args, task_execution_id))
+            cur = await self.db.execute(
+                "SELECT usage FROM task_executions WHERE id = ?", (task_execution_id,))
+            row = await cur.fetchone()
+            if row:
+                total = Usage.model_validate_json(row["usage"])
+        await self.db.commit()
+        return total
 
     async def get_task_execution(self, tx_id: str) -> TaskExecution | None:
         cur = await self.db.execute("SELECT * FROM task_executions WHERE id = ?", (tx_id,))
@@ -487,7 +536,9 @@ class SqliteStore:
             escalated_at=_parse_dt(row["escalated_at"]),
             resumed_at=_parse_dt(row["resumed_at"]),
             state_before_escalation=TaskExecutionState(before) if before else None,
-            usage=Usage.model_validate_json(row["usage"]), error=row["error"],
+            usage=Usage.model_validate_json(row["usage"]),
+            budget=Budget.model_validate_json(row["budget"] or "{}"),
+            error=row["error"],
             created_at=_parse_dt(row["created_at"]),
             updated_at=_parse_dt(row["updated_at"]))
 

@@ -118,6 +118,10 @@ async def test_upgrading_never_switches_a_new_capability_on(tmp_path, migrations
     assert project.ci_watch is False                    # never queue work unasked
     assert project.require_approval is False            # behaviour unchanged
     assert (await store.get_task("task_old")).base_ref == ""   # still branches HEAD
+    # A budget is a ceiling, but arriving at one by upgrading would stop work that
+    # was queued on the understanding there wasn't one. Opting in is the operator's
+    # move, made in their config file.
+    assert (await store.get_task("task_old")).max_tokens is None
     await store.close()
 
 

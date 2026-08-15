@@ -65,7 +65,7 @@ class Daemon:
             approvals=ApprovalService(self.store, self.bus, self.notifier),
             publisher=self.publisher)
         self.scheduler = Scheduler(self.deps, max_concurrent=cfg.max_concurrent,
-                                   tick_s=cfg.tick_s)
+                                   tick_s=cfg.tick_s, budget=cfg.budget)
         self.commands = CommandHandler(
             self.store, self.bus,
             identity=policy_from_config(cfg.identity.model_dump()),
@@ -100,6 +100,15 @@ class Daemon:
         log.info("daemon up: agents=%s channels=%s max_concurrent=%d",
                  self.registry.names(), [c.name for c in self.channels],
                  self.cfg.max_concurrent)
+        log.info("budget: %s", self.cfg.budget.describe())
+        if self.cfg.budget.task_budget().is_unlimited():
+            # Not an error — running uncapped is allowed. But it should never be
+            # something you discover from the invoice, so say it out loud once, at
+            # the moment the thing that would spend the money starts.
+            log.warning(
+                "no budget ceiling is set: a task will run until it finishes or the "
+                "provider's quota stops it. Set [budget] max_tokens in your config "
+                "to bound it.")
         await self.scheduler.start()
         await self._start_orchestrators()
         self._ci_task = asyncio.create_task(self._ci_loop(), name="ci-watch")
@@ -166,7 +175,8 @@ class Daemon:
                 notifier=self.notifier, coordinator=coordinator,
                 publisher=self.publisher,
                 report_status=self.cfg.scrum.report_status,
-                artifacts_dir=str(self.cfg.data_path))
+                artifacts_dir=str(self.cfg.data_path),
+                budget=self.cfg.budget)
             await orch.start(project, tick_s=self.cfg.scrum.tick_s)
             self.orchestrators.append(orch)
         if self.orchestrators:
