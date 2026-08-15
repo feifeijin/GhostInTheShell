@@ -34,7 +34,9 @@ from shellmate.services.config import (
     write_sample_config,
 )
 from shellmate.services.display import ago, usage_long, usage_short
+from shellmate.services.dry_run import plan_sprint, render
 from shellmate.services.escalation import HUMAN_READABLE, EscalationService
+from shellmate.services.scrum_registry import available_names, make_scrum_provider
 from shellmate.services.workspace import GitError, WorkspaceManager
 
 app = typer.Typer(help="ShellMate — supervisory control plane for coding agents",
@@ -718,6 +720,51 @@ def sprint_status(project: str | None = typer.Option(None)) -> None:
                            f"  · needed you {m.interventions}×"
                            f"  · {m.zero_intervention_share:.0%} ran clean")
             return "\n".join(out)
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+@sprint_app.command("plan")
+def sprint_plan(
+    project: str | None = typer.Argument(None, help="Project name or id"),
+    prompts: bool = typer.Option(True, "--prompts/--no-prompts",
+                                 help="Print the exact prompts the agents would get"),
+    task: str = typer.Option("", "--task",
+                             help="Only show this external task id"),
+) -> None:
+    """Show what the next tick would do — for zero tokens.
+
+    A dry run: it reads the sprint, works out which task goes next, derives the
+    branch name, and prints the exact prompts the developer and reviewer would
+    receive. It writes nothing — no worktree, no branch, no agent — so it is safe
+    to run while the daemon is working.
+    """
+    async def go() -> str:
+        cfg = _cfg()
+        store = await _open_store(cfg)
+        try:
+            provider = make_scrum_provider(cfg.scrum.provider or "file")
+            if provider is None:
+                return (f"unknown scrum provider {cfg.scrum.provider!r} — "
+                        f"available: {', '.join(available_names())}")
+            projects = await store.list_projects()
+            if project:
+                one = await store.get_project(project)
+                if one is None:
+                    return f"no project '{project}'"
+                projects = [one]
+            if not projects:
+                return "no projects registered"
+
+            out = []
+            for proj in projects:
+                plan = await plan_sprint(store, provider, proj,
+                                         include_prompts=prompts, only_task=task)
+                if plan.sprint is None and len(projects) > 1:
+                    continue          # sweeping: stay quiet about repos with no sprint
+                out.append(render(plan, show_prompts=prompts))
+            return "\n\n".join(out) or "no project has an active sprint"
         finally:
             await store.close()
     typer.echo(_run(go()))

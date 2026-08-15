@@ -107,6 +107,31 @@ shellmate project add ~/code/myapp --merge-policy auto_when_green
 Even then it refuses on red or pending CI, on conflicts, on unresolved feedback, and in a
 repository with no CI at all — "green" with nothing to be green about is not verification.
 
+## 3b. See what it would do — before spending anything
+
+```bash
+shellmate sprint plan                 # every project with an active sprint
+shellmate sprint plan resumespyweb    # one project
+shellmate sprint plan --no-prompts    # just the decision, not the prompt text
+shellmate sprint plan --task RS-1     # one task's prompts
+```
+
+A dry run. It reads the sprint, works out which task goes next in your priority
+order, derives the branch name, and prints the **exact prompts** the developer and
+reviewer agents would receive — then stops.
+
+It **writes nothing**: no worktree, no branch, no agent, no tokens. It is safe to run
+while the daemon is working, on a live sprint. (A test compares the database byte for
+byte before and after, because a dry run that quietly changed something would be
+worse than none.)
+
+It also tells you the **cost floor**: at minimum one developer pass and one reviewer
+pass per task. Rework rounds, subtasks and PR fixes each add more. It does not guess
+at token counts — a made-up number would be trusted precisely because it looks
+precise.
+
+Read the prompts before your first real run. They are the part you control.
+
 ## 4. Watch it
 
 ```bash
