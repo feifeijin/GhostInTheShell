@@ -13,6 +13,7 @@ from shellmate.adapters.channels.telegram import TelegramChannel
 from shellmate.adapters.store.sqlite import SqliteStore
 from shellmate.adapters.vcs.github import GitHubProvider
 from shellmate.core.events import EventKind, PlatformEvent
+from shellmate.core.models import OperatingMode
 from shellmate.services import pidfile
 from shellmate.services.approval import ApprovalService
 from shellmate.services.bus import EventBus
@@ -176,7 +177,9 @@ class Daemon:
                 publisher=self.publisher,
                 report_status=self.cfg.scrum.report_status,
                 artifacts_dir=str(self.cfg.data_path),
-                budget=self.cfg.budget)
+                budget=self.cfg.budget,
+                max_concurrent_tasks=self.cfg.scrum.max_concurrent_tasks,
+                mode=OperatingMode(self.cfg.scrum.mode))
             await orch.start(project, tick_s=self.cfg.scrum.tick_s)
             self.orchestrators.append(orch)
         if self.orchestrators:

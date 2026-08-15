@@ -302,6 +302,60 @@ def test_the_daemon_config_exposes_a_budget():
     assert isinstance(Config().budget, BudgetConfig)
 
 
+# ── the other knob nothing was reading ──────────────────────────────────────
+async def test_the_configured_concurrency_reaches_a_new_sprint(store):
+    """`[scrum] max_concurrent_tasks` was defined, documented — and read by nothing.
+
+    Same shape of bug as the budget: a value you can set, that looks like it works,
+    and that the sprint quietly ignored in favour of the model default of 2. On a
+    quota-limited account that is the difference between one task running and two
+    running in parallel.
+    """
+    from shellmate.core.models import OperatingMode
+    from shellmate.services.orchestrator import SprintOrchestrator
+
+    orch = SprintOrchestrator.__new__(SprintOrchestrator)
+    orch.max_concurrent_tasks, orch.mode = 1, OperatingMode.TEAM
+
+    sx = SprintExecution(project_id="p", provider="file", external_sprint_id="s1")
+    assert sx.max_concurrent_tasks == 2          # the default it would have kept
+    orch._apply_config_to(sx)
+
+    assert sx.max_concurrent_tasks == 1
+    assert sx.mode is OperatingMode.TEAM
+
+
+async def test_lowering_concurrency_mid_sprint_takes_effect(store):
+    """Unlike a budget, this is applied on every tick rather than fixed at the
+    start: dropping to 1 because the last sprint burned a quota window has to
+    actually change something."""
+    from shellmate.services.orchestrator import SprintOrchestrator
+
+    orch = SprintOrchestrator.__new__(SprintOrchestrator)
+    orch.max_concurrent_tasks, orch.mode = 1, None
+
+    running = SprintExecution(project_id="p", provider="file",
+                              external_sprint_id="s1", max_concurrent_tasks=2)
+    assert orch._config_differs_from(running)
+    orch._apply_config_to(running)
+    assert running.max_concurrent_tasks == 1
+    assert not orch._config_differs_from(running)
+
+
+def test_an_unset_knob_leaves_the_sprint_alone():
+    """Every existing test constructs an orchestrator without these."""
+    from shellmate.services.orchestrator import SprintOrchestrator
+
+    orch = SprintOrchestrator.__new__(SprintOrchestrator)
+    orch.max_concurrent_tasks, orch.mode = None, None
+
+    sx = SprintExecution(project_id="p", provider="file", external_sprint_id="s1",
+                         max_concurrent_tasks=7)
+    orch._apply_config_to(sx)
+    assert sx.max_concurrent_tasks == 7
+    assert not orch._config_differs_from(sx)
+
+
 # ── end to end: the ceiling actually stops an agent ─────────────────────────
 @pytest.fixture
 async def live(tmp_path):

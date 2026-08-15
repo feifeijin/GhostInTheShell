@@ -91,7 +91,9 @@ class SprintPlan:
 async def plan_sprint(store: StateStore, provider: ScrumProvider,
                       project: Project, *, worktrees_dir: str = "",
                       include_prompts: bool = True,
-                      only_task: str = "") -> SprintPlan:
+                      only_task: str = "",
+                      max_concurrent_tasks: int | None = None,
+                      mode: str = "") -> SprintPlan:
     """Compute what the next orchestrator tick would do. Writes nothing."""
     plan = SprintPlan(project=project, gates=list(project.gates))
 
@@ -109,8 +111,12 @@ async def plan_sprint(store: StateStore, provider: ScrumProvider,
 
     sx = await store.find_sprint_execution(project.id, provider.name, sprint.id)
     executions = await store.list_task_executions(sx.id) if sx else []
-    plan.mode = sx.mode.value if sx else "solo"
-    plan.max_concurrent = sx.max_concurrent_tasks if sx else 2
+    # Config wins over the stored value, because the tick applies it before
+    # dispatching: a plan showing "up to 2 at once" while the config says 1 would be
+    # describing a sprint nobody is about to run.
+    plan.mode = mode or (sx.mode.value if sx else "solo")
+    plan.max_concurrent = (max_concurrent_tasks if max_concurrent_tasks is not None
+                           else (sx.max_concurrent_tasks if sx else 2))
 
     # Reconcile exactly as the tick does — but these are pure functions, so nothing
     # is persisted and a running daemon is undisturbed.

@@ -172,6 +172,13 @@ def project_add(
                               ci_watch=ci_watch, require_approval=require_approval,
                               share_paths=list(share))
             await store.upsert_project(project)
+            # Read it back rather than reporting the object we just built: the
+            # upsert conflicts on *name*, so re-registering an existing project
+            # keeps its original id — and every run, task and worktree already
+            # points at that one. Printing the discarded id sends you looking for
+            # a project that was never stored.
+            stored = await store.get_project(project.name) or project
+            verb = "registered" if stored.id == project.id else "updated"
             extra = (f"; publishes to {remote}" + (f" (base {base})" if base else "")
                      if publish else "; publishing off")
             if ci_watch:
@@ -182,7 +189,7 @@ def project_add(
                 extra += f"; shares {', '.join(share)} into each worktree"
             if policy is MergePolicy.AUTO_WHEN_GREEN:
                 extra += f"; auto-merge ({merge_method}) when green, solo mode only"
-            return f"project '{project.name}' registered ({project.id}){extra}"
+            return f"project '{stored.name}' {verb} ({stored.id}){extra}"
         finally:
             await store.close()
     typer.echo(_run(go()))
@@ -838,8 +845,11 @@ def sprint_plan(
 
             out = []
             for proj in projects:
-                plan = await plan_sprint(store, provider, proj,
-                                         include_prompts=prompts, only_task=task)
+                plan = await plan_sprint(
+                    store, provider, proj,
+                    include_prompts=prompts, only_task=task,
+                    max_concurrent_tasks=cfg.scrum.max_concurrent_tasks,
+                    mode=cfg.scrum.mode)
                 if plan.sprint is None and len(projects) > 1:
                     continue          # sweeping: stay quiet about repos with no sprint
                 out.append(render(plan, show_prompts=prompts))

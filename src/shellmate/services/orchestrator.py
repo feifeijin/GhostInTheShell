@@ -32,6 +32,7 @@ from shellmate.core.models import (
     AgentRole,
     Budget,
     EscalationReason,
+    OperatingMode,
     Project,
     Run,
     SprintBudget,
@@ -80,8 +81,18 @@ class SprintOrchestrator:
                  coordinator: TaskCoordinator | None = None,
                  publisher: Publisher | None = None,
                  artifacts_dir: str | None = None,
-                 budget: BudgetConfig | None = None) -> None:
+                 budget: BudgetConfig | None = None,
+                 max_concurrent_tasks: int | None = None,
+                 mode: OperatingMode | None = None) -> None:
         self.budget = budget
+        #: Applied to the SprintExecution on every tick, not only at creation.
+        #: Concurrency is an operational knob — dropping it to 1 mid-sprint because
+        #: the last one burned a quota window has to actually take effect, and a
+        #: value frozen at discovery would leave you editing a file that does
+        #: nothing. (Budgets are the opposite: fixed at discovery, so raising a
+        #: default cannot silently widen a ceiling work is already running against.)
+        self.max_concurrent_tasks = max_concurrent_tasks
+        self.mode = mode
         self.store = store
         self.bus = bus
         self.provider = provider
@@ -400,13 +411,28 @@ class SprintOrchestrator:
         return adopted
 
     # -- helpers -----------------------------------------------------------
+    def _apply_config_to(self, sx: SprintExecution) -> None:
+        if self.max_concurrent_tasks is not None:
+            sx.max_concurrent_tasks = self.max_concurrent_tasks
+        if self.mode is not None:
+            sx.mode = self.mode
+
+    def _config_differs_from(self, sx: SprintExecution) -> bool:
+        return ((self.max_concurrent_tasks is not None
+                 and sx.max_concurrent_tasks != self.max_concurrent_tasks)
+                or (self.mode is not None and sx.mode is not self.mode))
+
     async def _ensure_sprint_execution(self, project: Project,
                                        sprint: SprintRef) -> SprintExecution:
         found = await self.store.find_sprint_execution(
             project.id, self.provider.name, sprint.id)
         if found:
-            if found.sprint_name != sprint.name or found.sprint_goal != sprint.goal:
+            stale = (found.sprint_name != sprint.name
+                     or found.sprint_goal != sprint.goal
+                     or self._config_differs_from(found))
+            if stale:
                 found.sprint_name, found.sprint_goal = sprint.name, sprint.goal
+                self._apply_config_to(found)
                 await self.store.upsert_sprint_execution(found)
             return found
         sx = SprintExecution(project_id=project.id, provider=self.provider.name,
@@ -414,6 +440,7 @@ class SprintOrchestrator:
                              sprint_goal=sprint.goal, started_at=utcnow(),
                              budget=(self.budget.sprint_budget() if self.budget
                                      else SprintBudget()))
+        self._apply_config_to(sx)
         await self.store.upsert_sprint_execution(sx)
         await self.bus.publish(PlatformEvent(
             kind=EventKind.SPRINT_STARTED, project_id=project.id,

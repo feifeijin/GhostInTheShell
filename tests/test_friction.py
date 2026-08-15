@@ -14,6 +14,7 @@ fix that is not tested is a friction fix that comes back.
 
 from __future__ import annotations
 
+import os
 import subprocess
 
 import pytest
@@ -387,3 +388,39 @@ def test_cancelling_a_running_task_asks_its_run_to_stop(tmp_path):
     task_state, desired = asyncio.run(read(task_id, run_id))
     assert task_state is TaskState.CANCELLED
     assert desired is DesiredState.CANCELLED
+
+
+def test_reregistering_a_project_reports_the_id_it_actually_kept(tmp_path, monkeypatch):
+    """`project add` upserts on name, so a second call keeps the original id.
+
+    Reporting the freshly-minted id instead would name a project that was never
+    stored — and every run, task and worktree points at the one that was.
+    """
+    import subprocess
+    import sys
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (["init", "-q"], ["config", "user.name", "T"],
+                 ["config", "user.email", "t@t"]):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    (repo / "README.md").write_text("x\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+
+    cfg = tmp_path / "shellmate.toml"
+    cfg.write_text(f'data_dir = "{tmp_path / "data"}"\n')
+    env = {**os.environ, "SHELLMATE_CONFIG": str(cfg), "PYTHONPATH": "src"}
+
+    def add() -> str:
+        out = subprocess.run(
+            [sys.executable, "-m", "shellmate.cli.main", "project", "add",
+             str(repo), "--name", "app"],
+            capture_output=True, text=True, env=env, check=True)
+        return out.stdout
+
+    first, second = add(), add()
+    first_id = first.split("(")[1].split(")")[0]
+    assert "registered" in first
+    assert f"({first_id})" in second, "the second call invented a new id"
+    assert "updated" in second

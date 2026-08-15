@@ -249,3 +249,27 @@ async def test_no_sprint_is_reported_plainly_rather_than_as_an_error(env, tmp_pa
     assert plan.sprint is None
     assert plan.would_start == []
     assert "no active sprint" in render(plan)
+
+
+async def test_the_plan_reflects_the_config_not_a_stale_stored_value(env):
+    """The tick applies `[scrum] max_concurrent_tasks` before dispatching, so a plan
+    showing the old value would describe a sprint nobody is about to run."""
+    store, project, provider, _, _ = env
+    sx = SprintExecution(project_id=project.id, provider="file",
+                         external_sprint_id="2026-w32", max_concurrent_tasks=2)
+    await store.upsert_sprint_execution(sx)
+
+    plan = await plan_sprint(store, provider, project, max_concurrent_tasks=1)
+
+    assert plan.max_concurrent == 1
+    assert [r.task.id for r in plan.would_start] == ["RS-1"]
+    assert [t.id for t, _ in plan.held_back] == ["RS-2"]
+
+
+async def test_without_config_the_plan_uses_what_is_stored(env):
+    store, project, provider, _, _ = env
+    sx = SprintExecution(project_id=project.id, provider="file",
+                         external_sprint_id="2026-w32", max_concurrent_tasks=1)
+    await store.upsert_sprint_execution(sx)
+
+    assert (await plan_sprint(store, provider, project)).max_concurrent == 1
