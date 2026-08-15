@@ -318,6 +318,25 @@ A sprint ceiling behaves differently on purpose: reaching it pauses *dispatch* w
 letting work already in flight finish. Killing something you have already paid for
 to save money is the wrong trade.
 
+### Don't commit `.shellmate/LEDGER.md`
+
+ShellMate never commits its own bookkeeping — `.shellmate/` is excluded from every
+commit it makes. But if that file ever reaches your default branch by another
+route, **every worktree cut from that branch inherits it**, and the inherited
+ledger ends with "Done."
+
+```bash
+git rm --cached .shellmate/LEDGER.md .shellmate/base_sha
+printf '.shellmate/LEDGER.md\n.shellmate/base_sha\n' >> .gitignore
+```
+
+Keep `.shellmate/sprint.yaml` tracked — that one is yours and belongs in git.
+
+ShellMate now stamps each ledger with the task it belongs to and moves a foreign
+one to `.shellmate/LEDGER.superseded.md` rather than trusting it, so this is
+belt-and-braces. It is still worth doing: the archived file is a symptom, and you
+would rather not see it every run.
+
 ## 5e. Starting over
 
 ```bash

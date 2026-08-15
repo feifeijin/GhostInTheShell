@@ -174,3 +174,92 @@ async def test_resume_context_without_any_checkpoint(store, workspace, project_r
     cp = Checkpointer(store, workspace, EventBus(store))
     instructions, sid = await cp.resume_context(r, t, p)
     assert sid is None and "Implement X carefully" in instructions
+
+
+# ── a ledger that is not ours ───────────────────────────────────────────────
+"""Appended by the ledger-ownership fix."""
+
+
+def _run(task_id="task_1", tx=None):
+    from shellmate.core.models import Run
+    return Run(task_id=task_id, project_id="p", agent="mock", task_execution_id=tx)
+
+
+def _task(title="Fix the bug", prompt="fix it"):
+    from shellmate.core.models import Task
+    return Task(project_id="p", title=title, prompt=prompt)
+
+
+def _project():
+    from shellmate.core.models import Project
+    return Project(name="app", path="/tmp/app")
+
+
+def test_a_fresh_worktree_gets_a_stamped_ledger(tmp_path):
+    from shellmate.services.ledger import Ledger, owner_of
+    led = Ledger(str(tmp_path))
+    assert led.write_initial(_task(), _project(), _run()) == ""
+    assert led.owner() == owner_of(_run())
+
+
+def test_our_own_ledger_is_never_touched(tmp_path):
+    """This is the resume path. Rewriting it would destroy the run's memory."""
+    from shellmate.services.ledger import Ledger
+    led = Ledger(str(tmp_path))
+    led.write_initial(_task(), _project(), _run())
+    led.append_progress("did half the work")
+
+    assert led.write_initial(_task(), _project(), _run()) == ""
+    assert "did half the work" in led.read()
+
+
+def test_a_ledger_from_another_task_is_set_aside(tmp_path):
+    """The real failure: LEDGER.md committed to master, inherited by every
+    worktree, ending in "Done." — so the agent concludes there is nothing to do."""
+    from shellmate.services.ledger import LEDGER_PATH, SUPERSEDED_PATH, Ledger
+    led = Ledger(str(tmp_path))
+    led.write_initial(_task(title="Toolbar Tools link"), _project(), _run("task_old"))
+    led.append_progress("Done. Committed to branch shellmate/run_b4f796c554.")
+
+    note = led.write_initial(_task(title="Fix MySpy"), _project(), _run("task_new"))
+
+    assert "task_old" in note and SUPERSEDED_PATH in note
+    current = (tmp_path / LEDGER_PATH).read_text()
+    assert "Fix MySpy" in current
+    assert "Done." not in current, "the agent would read this as its own history"
+    kept = (tmp_path / SUPERSEDED_PATH).read_text()
+    assert "Toolbar Tools link" in kept, "the old record was destroyed, not archived"
+
+
+def test_an_unmarked_ledger_is_treated_as_foreign(tmp_path):
+    """A file from before ledgers were stamped, or one a human wrote. Either way
+    we cannot vouch for the history, so we do not claim it."""
+    from shellmate.services.ledger import LEDGER_PATH, Ledger
+    (tmp_path / ".shellmate").mkdir()
+    (tmp_path / LEDGER_PATH).write_text("# Task Ledger — something\n\n## Next steps\n- Done\n")
+
+    note = Ledger(str(tmp_path)).write_initial(_task(), _project(), _run())
+
+    assert "not written by ShellMate" in note
+    assert "Done" not in (tmp_path / LEDGER_PATH).read_text()
+
+
+def test_a_reviewer_run_keeps_the_developers_ledger(tmp_path):
+    """A sprint task is many Runs sharing one worktree. Keying ownership on the
+    Run would make the reviewer throw away everything the developer recorded."""
+    from shellmate.services.ledger import Ledger
+    led = Ledger(str(tmp_path))
+    dev = _run("task_dev", tx="tx_1")
+    led.write_initial(_task(), _project(), dev)
+    led.append_progress("developer finished the fix")
+
+    reviewer = _run("task_review", tx="tx_1")     # different Run, same Task
+    assert led.write_initial(_task(), _project(), reviewer) == ""
+    assert "developer finished the fix" in led.read()
+
+
+def test_the_marker_survives_a_round_trip_through_the_resume_prompt(tmp_path):
+    from shellmate.services.ledger import Ledger, resume_prompt
+    led = Ledger(str(tmp_path))
+    led.write_initial(_task(), _project(), _run())
+    assert "Continue from '## Next steps'" in resume_prompt(led.read())

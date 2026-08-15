@@ -235,7 +235,17 @@ class RunSupervisor:
             self.d.workspace.share_into(project.path, run.worktree_path,
                                         project.share_paths)
             await self.d.store.update_run(run)
-        Ledger(run.worktree_path).write_initial(task, project, run)
+        # A worktree cut from a branch that has LEDGER.md committed inherits it.
+        # Left alone, the agent reads a finished ledger for somebody else's task and
+        # concludes there is nothing to do — so a foreign ledger is set aside here
+        # rather than trusted.
+        displaced = Ledger(run.worktree_path).write_initial(task, project, run)
+        if displaced:
+            log.warning("run %s: %s", run.id, displaced)
+            await self.d.bus.publish(PlatformEvent(
+                kind=EventKind.RUN_STATE, run_id=run.id, task_id=task.id,
+                project_id=project.id,
+                data={"note": displaced, "state": run.state.value}))
         await self._to(run, S.RUNNING, note="prepared")
         await self.d.notifier.run_started(run, task)
 
