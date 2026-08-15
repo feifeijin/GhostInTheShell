@@ -75,6 +75,11 @@ class SprintPlan:
     waiting_on_you: list[tuple[str, str]] = field(default_factory=list)
     gates: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    #: The ceiling each task would run under. Shown because this command exists to
+    #: answer "is it about to do the right thing?", and *with how much rope* is part
+    #: of that answer — a plan is the last moment to notice an unset ceiling before
+    #: an overnight run rather than after one.
+    budget: str = ""
 
     @property
     def sessions_remaining(self) -> int:
@@ -93,9 +98,10 @@ async def plan_sprint(store: StateStore, provider: ScrumProvider,
                       include_prompts: bool = True,
                       only_task: str = "",
                       max_concurrent_tasks: int | None = None,
-                      mode: str = "") -> SprintPlan:
+                      mode: str = "",
+                      budget: str = "") -> SprintPlan:
     """Compute what the next orchestrator tick would do. Writes nothing."""
-    plan = SprintPlan(project=project, gates=list(project.gates))
+    plan = SprintPlan(project=project, gates=list(project.gates), budget=budget)
 
     sprint = await provider.get_active_sprint(project.path)
     if sprint is None:
@@ -229,6 +235,8 @@ def render(plan: SprintPlan, *, show_prompts: bool = True) -> str:
         lines.append(f"gates   {' · '.join(plan.gates)}")
     else:
         lines.append("gates   (none)")
+    if plan.budget:
+        lines.append(f"budget  {plan.budget}")
     lines.append("")
 
     if plan.discovered:

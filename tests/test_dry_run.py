@@ -273,3 +273,13 @@ async def test_without_config_the_plan_uses_what_is_stored(env):
     await store.upsert_sprint_execution(sx)
 
     assert (await plan_sprint(store, provider, project)).max_concurrent == 1
+
+
+async def test_the_plan_shows_the_ceiling_each_task_would_run_under(env):
+    """A plan is the last moment to notice an unset ceiling before an overnight
+    run rather than after one."""
+    store, project, provider, _, _ = env
+    plan = await plan_sprint(store, provider, project,
+                             budget="task 400,000 tok · run unlimited")
+    text = render(plan, show_prompts=False)
+    assert "budget  task 400,000 tok" in text

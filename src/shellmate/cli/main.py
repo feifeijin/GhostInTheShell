@@ -849,7 +849,8 @@ def sprint_plan(
                     store, provider, proj,
                     include_prompts=prompts, only_task=task,
                     max_concurrent_tasks=cfg.scrum.max_concurrent_tasks,
-                    mode=cfg.scrum.mode)
+                    mode=cfg.scrum.mode,
+                    budget=cfg.budget.describe())
                 if plan.sprint is None and len(projects) > 1:
                     continue          # sweeping: stay quiet about repos with no sprint
                 out.append(render(plan, show_prompts=prompts))
