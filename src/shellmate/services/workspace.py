@@ -86,6 +86,49 @@ class WorkspaceManager:
         (wt_path / BASE_FILE).write_text(base_sha + "\n")
         return str(wt_path), branch
 
+    def share_into(self, project_path: str, worktree_path: str,
+                   paths: list[str]) -> list[str]:
+        """Symlink gitignored toolchain directories from the main checkout.
+
+        A git worktree shares `.git` but **not** gitignored files, so a JS project's
+        `node_modules` is simply absent and every gate dies with `command not found`.
+        ShellMate learned this the expensive way: its first real sprint produced a
+        correct fix it could not compile, and burned a quota window hand-verifying
+        types because it had no `vue-tsc`.
+
+        Symlinks rather than copies: 520MB per worktree is not a real option, and the
+        shared paths are gitignored so they can never be committed. The cost is that
+        two concurrent runs share one `node_modules` — fine for reading, which is all
+        a gate does, and a reason not to let agents install.
+
+        Returns the paths actually linked. A missing source is skipped quietly: a
+        project that lists `.venv` on a machine that has none is not an error.
+        """
+        linked: list[str] = []
+        root = Path(project_path)
+        target_root = Path(worktree_path)
+        for rel in paths:
+            rel = rel.strip().lstrip("/")
+            if not rel or ".." in Path(rel).parts:
+                log.warning("refusing to share suspicious path %r", rel)
+                continue
+            source = root / rel
+            if not source.exists():
+                log.info("share path %s does not exist in %s; skipping", rel, root)
+                continue
+            dest = target_root / rel
+            if dest.exists() or dest.is_symlink():
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                dest.symlink_to(source, target_is_directory=source.is_dir())
+                linked.append(rel)
+            except OSError as exc:
+                log.warning("could not share %s into %s: %s", rel, dest, exc)
+        if linked:
+            log.info("shared %s into %s", ", ".join(linked), worktree_path)
+        return linked
+
     async def create_worktree(self, project_path: str, run_id: str) -> tuple[str, str]:
         """v0.1 compatibility: one worktree per Run, branch ``shellmate/<run-id>``."""
         return await self.ensure_worktree(project_path, run_id, f"shellmate/{run_id}")
@@ -98,13 +141,36 @@ class WorkspaceManager:
         except (GitError, FileNotFoundError):
             return False
 
-    async def autosave(self, worktree_path: str, message: str) -> str | None:
+    async def dirty_paths(self, worktree_path: str) -> set[str]:
+        """Files git currently sees as changed. Used to tell the agent's work from
+        the build's — a snapshot before gates run, compared after."""
+        try:
+            out = await run_git("status", "--porcelain", "-z", cwd=worktree_path)
+        except GitError:
+            return set()
+        paths = set()
+        for entry in out.split("\0"):
+            if len(entry) > 3:
+                paths.add(entry[3:].strip())
+        return paths
+
+    async def autosave(self, worktree_path: str, message: str,
+                       exclude: set[str] | None = None) -> str | None:
         """Commit the agent's work; return the commit sha (HEAD if nothing to commit).
 
         ShellMate's own metadata is excluded, so the branch contains only the
         project's own files — whatever language or layout that project uses.
+
+        ``exclude`` additionally drops files the *gates* touched. A `prebuild` step
+        that regenerates a sitemap, a formatter that rewrites a lockfile: those are
+        artifacts of verification, not of the work, and committing them puts noise
+        in every diff a human has to review. ShellMate's first real sprint shipped
+        24 lines of regenerated `sitemap.xml` this way.
         """
-        await run_git("add", "-A", "--", ".", EXCLUDE_META, cwd=worktree_path)
+        pathspecs = [".", EXCLUDE_META]
+        for rel in sorted(exclude or ()):
+            pathspecs.append(f":(exclude){rel}")
+        await run_git("add", "-A", "--", *pathspecs, cwd=worktree_path)
         try:
             await run_git("diff", "--cached", "--quiet", cwd=worktree_path)
             has_staged = False  # exit 0 -> nothing staged

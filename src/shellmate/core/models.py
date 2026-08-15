@@ -116,6 +116,10 @@ class Project(BaseModel):
     # Ask before pushing. The work still happens unattended; only the irreversible
     # step waits for a person.
     require_approval: bool = False
+    # Paths symlinked from the main checkout into every worktree — typically
+    # `node_modules`, `.venv`, `vendor`. A worktree does not inherit gitignored
+    # files, so without this the toolchain is simply absent and no gate can run.
+    share_paths: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=utcnow)
 
 

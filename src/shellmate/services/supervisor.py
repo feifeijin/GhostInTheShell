@@ -33,7 +33,13 @@ from shellmate.core.policy import (
     remedy_for,
     should_retry,
 )
-from shellmate.core.ports import AgentCapability, PublishError, StartContext, StateStore
+from shellmate.core.ports import (
+    AgentCapability,
+    Notification,
+    PublishError,
+    StartContext,
+    StateStore,
+)
 from shellmate.services.approval import ApprovalService
 from shellmate.services.bus import EventBus
 from shellmate.services.checkpoint import Checkpointer
@@ -105,6 +111,8 @@ class RunSupervisor:
         self._gate_feedback: str | None = None
         self._answer: str | None = None
         self._gate_summary: str = ""
+        #: Files the gates themselves changed. Excluded from the final commit.
+        self._gate_artifacts: set[str] = set()
 
     # -- plumbing ----------------------------------------------------------
     async def _to(self, run: Run, new_state: RunState, note: str = "") -> None:
@@ -219,6 +227,8 @@ class RunSupervisor:
                 await self._verify_base(project, task.base_ref)
             run.worktree_path, run.branch = await self.d.workspace.ensure_worktree(
                 project.path, run.id, f"shellmate/{run.id}", base=base)
+            self.d.workspace.share_into(project.path, run.worktree_path,
+                                        project.share_paths)
             await self.d.store.update_run(run)
         Ledger(run.worktree_path).write_initial(task, project, run)
         await self._to(run, S.RUNNING, note="prepared")
@@ -356,13 +366,36 @@ class RunSupervisor:
         await self._to(run, S.RUNNING, note="session live")
 
     async def _handle_finalizing(self, run: Run, task, project) -> None:
+        # Snapshot before the gates run, so anything they generate can be told from
+        # what the agent wrote and kept out of the commit.
+        before = await self.d.workspace.dirty_paths(run.worktree_path)
         result = await run_gates(project.gates, cwd=run.worktree_path,
                                  timeout_s=self.d.cfg.gate_timeout_s)
+        after = await self.d.workspace.dirty_paths(run.worktree_path)
+        self._gate_artifacts = after - before
         await self.d.bus.publish(PlatformEvent(
             kind=EventKind.GATE_RESULT, run_id=run.id, task_id=task.id,
             data={"passed": result.passed, "feedback": result.feedback[:800]}))
+        if result.environment_failure:
+            # Nothing for an agent to fix. Feeding this back as "your code failed"
+            # is how a missing toolchain turns into a wasted quota window.
+            run.error = (f"the gate could not run: {result.command}\n"
+                         f"{result.feedback[-400:]}")
+            await self.d.checkpointer.checkpoint(run, "gate-environment")
+            await self._to(run, S.FAILED, note="gate could not run (environment)")
+            await self._set_task_state(task, TaskState.FAILED)
+            await self.d.notifier.notify(Notification(
+                kind="question", run_id=run.id, task_id=task.id,
+                text=f"⚠ {task.title}\n"
+                     f"the gate `{result.command}` could not run — this is the "
+                     f"environment, not the code, so no agent can fix it.\n"
+                     f"{result.feedback[-300:]}\n"
+                     f"branch {run.branch} still has the work."))
+            return
+
         if result.passed:
-            await self.d.checkpointer.checkpoint(run, "final")
+            await self.d.checkpointer.checkpoint(run, "final",
+                                                 exclude=self._gate_artifacts)
             self._gate_summary = result.feedback[:200]
             # A Run belonging to a Task execution never publishes itself: one Task
             # is one branch and one pull request, and the Task coordinator decides

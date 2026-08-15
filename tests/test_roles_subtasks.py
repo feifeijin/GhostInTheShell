@@ -42,7 +42,11 @@ def test_roles_differ_in_prompt_and_write_intent_not_in_adapter():
 def test_developer_is_told_not_to_run_ahead_or_push():
     s = flat(DEVELOPER.system_append)
     assert "Do not start later subtasks" in s
-    assert "Never push" in s
+    # Widened after the first real sprint: the agent tried `git add`/`commit`/
+    # `restore` and was denied each time, at full price. Publishing was never the
+    # only git verb worth forbidding.
+    assert "Do not run git write commands" in s
+    assert "push" in s
     assert "REVIEW.json" in s          # and not to touch the reviewer's file
 
 

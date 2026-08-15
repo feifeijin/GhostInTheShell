@@ -250,6 +250,40 @@ same tokens would cost at list API prices, and your real constraint is the quota
 window, not the money. `run show` spells this out. If you are on API billing, the
 number is the one you want.
 
+## 5b. Give the agent a working environment
+
+```bash
+shellmate project add ~/code/myapp \
+  --share node_modules \
+  --gate "npm run type-check" --gate "npm run lint"
+```
+
+**This is not optional for most projects.** A git worktree shares `.git` but *not*
+gitignored files, so `node_modules`, `.venv` and `vendor` are simply absent — and
+every gate dies with `command not found`. `--share` symlinks them in: no copy, no
+disk cost, and they stay gitignored so they can never be committed.
+
+Without it, ShellMate's first real sprint produced a correct fix it could not
+compile, then spent a quota window hand-verifying types against `tsconfig.json`
+because it had no compiler and had been told its code was broken.
+
+Use `--share .venv` for Python, `--share vendor` for Go or PHP, and repeat the flag
+for as many paths as you need.
+
+## 5c. Stopping
+
+```bash
+shellmate stop            # graceful: it checkpoints, then exits
+shellmate stop --now      # immediate: kills the agents too
+```
+
+`shellmate stop` does **not** need the daemon's cooperation. `run cancel` writes an
+intent that a supervisor honours *between* agent stretches — no use when the agent
+mid-stretch is the thing spending your quota. `stop` signals the process directly.
+
+`--now` loses work since the last checkpoint. The branch and every earlier
+checkpoint survive, always.
+
 ## 6. Ask me before you push
 
 ```bash

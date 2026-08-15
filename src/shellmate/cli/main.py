@@ -22,7 +22,7 @@ from shellmate.core.models import (
     TaskState,
 )
 from shellmate.core.ports import InboundCommand
-from shellmate.services import sprint_report
+from shellmate.services import pidfile, sprint_report
 from shellmate.services.approval import ApprovalService
 from shellmate.services.archive import Archiver, ArchiveRefused
 from shellmate.services.bus import EventBus
@@ -139,6 +139,10 @@ def project_add(
     require_approval: bool = typer.Option(
         False, "--require-approval/--no-require-approval",
         help="Ask before pushing. The work still happens unattended."),
+    share: list[str] = typer.Option(  # noqa: B008 - typer idiom
+        [], "--share",
+        help="Gitignored path to symlink into every worktree, e.g. node_modules. "
+             "Without it the agent has no toolchain and no gate can run. Repeatable."),
 ) -> None:
     """Register a project (must be a git repo with at least one commit)."""
     resolved = str(Path(path).expanduser().resolve())
@@ -162,7 +166,8 @@ def project_add(
                               default_agent=agent, gates=list(gate),
                               publish=publish, remote=remote, base_branch=base,
                               merge_policy=policy, merge_method=merge_method,
-                              ci_watch=ci_watch, require_approval=require_approval)
+                              ci_watch=ci_watch, require_approval=require_approval,
+                              share_paths=list(share))
             await store.upsert_project(project)
             extra = (f"; publishes to {remote}" + (f" (base {base})" if base else "")
                      if publish else "; publishing off")
@@ -170,6 +175,8 @@ def project_add(
                 extra += "; watches CI and queues fixes"
             if require_approval:
                 extra += "; asks before pushing"
+            if share:
+                extra += f"; shares {', '.join(share)} into each worktree"
             if policy is MergePolicy.AUTO_WHEN_GREEN:
                 extra += f"; auto-merge ({merge_method}) when green, solo mode only"
             return f"project '{project.name}' registered ({project.id}){extra}"
@@ -540,6 +547,27 @@ async def _find_run(store, ref: str):
         raise typer.BadParameter(f"no run matching '{ref}'")
     raise typer.BadParameter(
         f"'{ref}' matches {len(matches)} runs: " + ", ".join(r.id for r in matches))
+
+
+@app.command("stop")
+def stop(
+    now: bool = typer.Option(
+        False, "--now",
+        help="Kill immediately, agents included. Loses work since the last "
+             "checkpoint; the branch and earlier checkpoints survive."),
+    grace: float = typer.Option(10.0, help="Seconds to wait before SIGKILL with --now"),
+) -> None:
+    """Stop the daemon.
+
+    Unlike `run cancel`, this does not need the daemon's cooperation — cancel writes
+    an intent that a supervisor honours between agent stretches, which is no use when
+    the agent mid-stretch is the thing spending your quota.
+    """
+    cfg = _cfg()
+    result = pidfile.stop(str(cfg.data_path), force=now, grace_s=grace)
+    typer.echo(str(result))
+    if result.found and not result.stopped and not now:
+        typer.echo("  `shellmate stop --now` if you need it gone this second")
 
 
 # -- approvals ---------------------------------------------------------------

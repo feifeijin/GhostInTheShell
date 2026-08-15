@@ -97,18 +97,20 @@ class SqliteStore:
         await self.db.execute(
             "INSERT INTO projects(id, name, path, default_agent, gates, publish, remote,"
             " base_branch, merge_policy, merge_method, ci_watch, require_approval,"
-            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " share_paths, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(name) DO UPDATE SET path=excluded.path,"
             " default_agent=excluded.default_agent, gates=excluded.gates,"
             " publish=excluded.publish, remote=excluded.remote,"
             " base_branch=excluded.base_branch, merge_policy=excluded.merge_policy,"
             " merge_method=excluded.merge_method, ci_watch=excluded.ci_watch,"
-            " require_approval=excluded.require_approval",
+            " require_approval=excluded.require_approval,"
+            " share_paths=excluded.share_paths",
             (project.id, project.name, project.path, project.default_agent,
              json.dumps(project.gates), int(project.publish), project.remote,
              project.base_branch, project.merge_policy.value, project.merge_method,
              int(project.ci_watch), int(project.require_approval),
-             _dt(project.created_at)))
+             json.dumps(project.share_paths), _dt(project.created_at)))
         await self.db.commit()
 
     async def get_project(self, ref: str) -> Project | None:
@@ -130,6 +132,7 @@ class SqliteStore:
                        merge_policy=row["merge_policy"], merge_method=row["merge_method"],
                        ci_watch=bool(row["ci_watch"]),
                        require_approval=bool(row["require_approval"]),
+                       share_paths=json.loads(row["share_paths"] or "[]"),
                        created_at=_parse_dt(row["created_at"]))
 
     # -- tasks -------------------------------------------------------------

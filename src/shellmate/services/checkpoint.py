@@ -23,7 +23,8 @@ class Checkpointer:
         self.workspace = workspace
         self.bus = bus
 
-    async def checkpoint(self, run: Run, reason: str) -> Checkpoint:
+    async def checkpoint(self, run: Run, reason: str,
+                         exclude: set[str] | None = None) -> Checkpoint:
         git_ref: str | None = None
         ledger_text = ""
         if run.worktree_path:
@@ -32,7 +33,8 @@ class Checkpointer:
             ledger_text = ledger.read()
             try:
                 git_ref = await self.workspace.autosave(
-                    run.worktree_path, f"shellmate: checkpoint ({reason})")
+                    run.worktree_path, f"shellmate: checkpoint ({reason})",
+                    exclude=exclude)
             except GitError:
                 log.exception("autosave failed for run %s; checkpoint continues without ref",
                               run.id)

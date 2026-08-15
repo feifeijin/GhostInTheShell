@@ -13,6 +13,7 @@ from shellmate.adapters.channels.telegram import TelegramChannel
 from shellmate.adapters.store.sqlite import SqliteStore
 from shellmate.adapters.vcs.github import GitHubProvider
 from shellmate.core.events import EventKind, PlatformEvent
+from shellmate.services import pidfile
 from shellmate.services.approval import ApprovalService
 from shellmate.services.bus import EventBus
 from shellmate.services.checkpoint import Checkpointer
@@ -89,6 +90,9 @@ class Daemon:
     async def run(self) -> None:
         await self.store.connect()
         await self.store.migrate()
+        # Record where we are, so `shellmate stop` never has to ask permission from
+        # the thing it is trying to stop.
+        pidfile.write(str(self.cfg.data_path))
         await self.bus.publish(PlatformEvent(kind=EventKind.DAEMON, data={"event": "started"}))
         for channel in self.channels:
             await channel.start(self.commands.handle)
@@ -121,6 +125,7 @@ class Daemon:
                 log.exception("channel %s failed to stop", channel.name)
         await self.bus.publish(PlatformEvent(kind=EventKind.DAEMON, data={"event": "stopped"}))
         await self.store.close()
+        pidfile.clear(str(self.cfg.data_path))
 
     async def _ci_loop(self) -> None:
         """Poll published runs. Survives anything: a code host being down for an
