@@ -87,3 +87,51 @@ def until(when: datetime | None, now: datetime | None = None) -> str:
     if delta.total_seconds() <= 0:
         return "now"
     return "in " + duration(delta.total_seconds())
+
+
+# Which field of each event kind is the one a person scanning the log wants. The
+# alternative is `str(data)` — a dict repr, truncated mid-key, that tells you only
+# that something happened, which you already knew from the line existing.
+_EVENT_FIELDS: dict[str, tuple[str, ...]] = {
+    "agent.tool.use": ("tool", "summary"),
+    "agent.progress": ("summary",),
+    "agent.done": ("result",),
+    "agent.error": ("error_class", "message"),
+    "agent.question": ("prompt",),
+    "agent.limit.reached": ("window", "reset_at"),
+    "agent.output": ("text",),
+    "agent.session.started": ("resumable",),
+    "agent.session.ended": (),
+    "agent.permission.request": ("action", "risk"),
+    "agent.usage": (),                       # handled below: it is arithmetic
+    "run.state_changed": ("from", "to", "note"),
+    "run.created": ("role", "title", "agent"),
+    "command.received": ("verb",),
+    "task.state_changed": ("to", "note"),
+    "task.discovered": ("external_task_id", "title"),
+    "task.drift": ("external_task_id", "detail"),
+    "human.intervention.required": ("reason", "detail"),
+    "human.intervention.resolved": ("reason",),
+    "checkpoint.saved": ("reason",),
+    "gate.result": ("passed", "command"),
+    "run.published": ("pr_url", "branch"),
+    "run.publish_failed": ("error_class", "message"),
+    "review.completed": ("verdict", "findings"),
+    "sprint.progress": ("done", "total"),
+}
+
+
+def event_summary(kind: str, data: dict) -> str:
+    """One readable line for an event, or "" when there is nothing worth saying."""
+    if kind == "agent.usage":
+        total = int(data.get("tokens_in", 0)) + int(data.get("tokens_out", 0))
+        cost = float(data.get("cost_usd", 0.0))
+        return f"{_thousands(total)} tokens" + (f" (~${cost:.2f})" if cost else "")
+
+    fields = _EVENT_FIELDS.get(kind)
+    if fields is None:
+        # An event kind nobody has curated yet. Showing the payload beats showing
+        # nothing, and the mess is a prompt to add it above.
+        return " ".join(f"{k}={v}" for k, v in data.items() if v not in (None, "", []))
+    parts = [str(data[f]) for f in fields if data.get(f) not in (None, "", [], {})]
+    return "  ".join(parts).replace("\n", " ")

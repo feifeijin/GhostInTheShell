@@ -33,7 +33,7 @@ from shellmate.services.config import (
     load_config,
     write_sample_config,
 )
-from shellmate.services.display import ago, usage_long, usage_short
+from shellmate.services.display import ago, event_summary, usage_long, usage_short
 from shellmate.services.dry_run import plan_sprint, render
 from shellmate.services.escalation import HUMAN_READABLE, EscalationService
 from shellmate.services.scrum_registry import available_names, make_scrum_provider
@@ -506,16 +506,28 @@ def run_answer(run_id: str, text: str) -> None:
 # -- events ------------------------------------------------------------------
 @events_app.command("tail")
 def events_tail(n: int = typer.Option(30, "-n"),
-                run_id: str | None = typer.Option(None, "--run")) -> None:
+                run_id: str | None = typer.Option(None, "--run"),
+                agent: bool = typer.Option(
+                    False, "--agent",
+                    help="Only what the agent did — hide your own CLI commands"),
+                raw: bool = typer.Option(False, "--raw",
+                                         help="Print the full event payload")) -> None:
+    """Recent events, newest last."""
     async def go() -> str:
         store = await _open_store(_cfg())
         try:
-            events = await store.tail_events(n, run_id=run_id)
+            # Over-fetch when filtering, or `-n 30` returns 30 rows of which four
+            # are the agent and the rest are your own `status` calls.
+            events = await store.tail_events(n * 6 if agent else n, run_id=run_id)
+            if agent:
+                events = [e for e in events if e.run_id][-n:]
             if not events:
                 return "no events"
-            return "\n".join(f"{e.ts.strftime('%m-%d %H:%M:%S')} {e.kind:24} "
-                             f"run={e.run_id or '-':16} {str(e.data)[:80]}"
-                             for e in events)
+            return "\n".join(
+                f"{e.ts.strftime('%m-%d %H:%M:%S')} {e.kind:20} "
+                f"{(e.run_id or '-')[-8:]:8} "
+                + (str(e.data) if raw else event_summary(e.kind, e.data))[:96]
+                for e in events)
         finally:
             await store.close()
     typer.echo(_run(go()))

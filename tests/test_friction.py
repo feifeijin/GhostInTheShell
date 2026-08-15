@@ -424,3 +424,73 @@ def test_reregistering_a_project_reports_the_id_it_actually_kept(tmp_path, monke
     assert "registered" in first
     assert f"({first_id})" in second, "the second call invented a new id"
     assert "updated" in second
+
+
+# ── reading the event log over someone's shoulder ───────────────────────────
+def test_a_tool_call_says_which_tool_and_what_it_touched():
+    """Before this it printed a truncated dict repr, so a screen of tool calls
+    told you only that *something* was happening — which the scrolling already did."""
+    from shellmate.services.display import event_summary
+    line = event_summary("agent.tool.use",
+                         {"tool": "Read", "summary": "src/views/MySpyView.vue",
+                          "risk": "normal"})
+    assert line == "Read  src/views/MySpyView.vue"
+
+
+def test_usage_is_summed_rather_than_shown_as_three_fields():
+    from shellmate.services.display import event_summary
+    assert event_summary("agent.usage",
+                         {"tokens_in": 50_000, "tokens_out": 3_000,
+                          "cost_usd": 1.6}) == "53k tokens (~$1.60)"
+
+
+def test_a_state_change_reads_as_one():
+    from shellmate.services.display import event_summary
+    assert event_summary("run.state_changed",
+                         {"from": "RUNNING", "to": "FINALIZING",
+                          "note": "agent done"}) == "RUNNING  FINALIZING  agent done"
+
+
+def test_empty_fields_are_skipped_not_printed_as_none():
+    from shellmate.services.display import event_summary
+    assert event_summary("run.state_changed",
+                         {"from": "QUEUED", "to": "PREPARING", "note": ""}) \
+        == "QUEUED  PREPARING"
+
+
+def test_an_uncurated_event_kind_still_shows_something():
+    """Better a mess than a blank line — and the mess is a prompt to curate it."""
+    from shellmate.services.display import event_summary
+    assert event_summary("something.new", {"a": 1, "b": ""}) == "a=1"
+
+
+def test_newlines_never_break_the_one_line_layout():
+    from shellmate.services.display import event_summary
+    assert "\n" not in event_summary("agent.done", {"result": "line one\nline two"})
+
+
+# ── what a tool call is summarised as ───────────────────────────────────────
+def test_each_tool_reports_the_field_worth_reading():
+    from shellmate.adapters.agents.claude_code import tool_summary
+    assert tool_summary("Read", {"file_path": "/w/src/App.vue"}) == "/w/src/App.vue"
+    assert tool_summary("Bash", {"command": "npm run lint"}) == "npm run lint"
+    assert tool_summary("Grep", {"pattern": "useResume", "path": "src"}) == "useResume src"
+    assert tool_summary("WebFetch", {"url": "https://x.dev"}) == "https://x.dev"
+
+
+def test_an_unknown_tool_falls_back_to_the_usual_suspects():
+    from shellmate.adapters.agents.claude_code import tool_summary
+    assert tool_summary("SomeNewTool", {"file_path": "a.ts"}) == "a.ts"
+    assert tool_summary("SomeNewTool", {"nothing_useful": 1}) == ""
+
+
+def test_a_long_path_keeps_the_end_which_is_the_part_that_differs():
+    from shellmate.adapters.agents.claude_code import tool_summary
+    long = "/Users/ws/.local/share/shellmate/worktrees/tx_83d0/" + "d/" * 40 + "Target.vue"
+    out = tool_summary("Read", {"file_path": long})
+    assert out.endswith("Target.vue") and len(out) <= 120
+
+
+def test_a_tool_summary_is_bounded():
+    from shellmate.adapters.agents.claude_code import tool_summary
+    assert len(tool_summary("Bash", {"command": "x" * 5000})) <= 120

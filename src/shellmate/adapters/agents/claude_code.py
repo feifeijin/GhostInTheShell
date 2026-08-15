@@ -58,6 +58,40 @@ AUTH_PATTERNS = [
 _WINDOW_NAMES = {"five_hour": "5h", "seven_day": "weekly", "seven_day_opus": "weekly-opus",
                  "seven_day_sonnet": "weekly-sonnet", "overage": "overage"}
 
+# The one field of a tool call worth reading over someone's shoulder. `str(input)`
+# would technically contain it, but a wall of dict repr scrolling past at one line
+# per second tells you only that *something* is happening — which you already knew
+# from the fact that lines are scrolling. Data, not code.
+_TOOL_FIELDS: dict[str, tuple[str, ...]] = {
+    "Read": ("file_path",), "Write": ("file_path",), "Edit": ("file_path",),
+    "NotebookEdit": ("notebook_path",),
+    "Bash": ("command",), "BashOutput": ("bash_id",),
+    "Grep": ("pattern", "path"), "Glob": ("pattern", "path"),
+    "WebFetch": ("url",), "WebSearch": ("query",),
+    "Task": ("description",), "TodoWrite": (),
+}
+_FALLBACK_FIELDS = ("file_path", "path", "command", "pattern", "query", "url",
+                    "description", "prompt")
+
+
+def tool_summary(tool: str, raw_input: object) -> str:
+    """One readable line for a tool call: what it touched, not how it was called."""
+    if not isinstance(raw_input, dict):
+        return str(raw_input)[:120]
+    fields = _TOOL_FIELDS.get(tool)
+    if fields is None:
+        fields = _FALLBACK_FIELDS
+    parts = [str(raw_input[f]) for f in fields
+             if raw_input.get(f) not in (None, "", [], {})]
+    if not parts:
+        return ""
+    text = " ".join(parts).replace("\n", " ")
+    # Absolute paths inside a worktree are mostly the worktree. The tail is the
+    # part that differs between one call and the next.
+    if len(text) > 100 and "/" in text:
+        text = "…" + text[-99:]
+    return text[:120]
+
 
 def looks_like_limit(text: str) -> bool:
     return any(p.search(text) for p in LIMIT_PATTERNS)
@@ -88,8 +122,8 @@ def normalize_message(msg: Any, agent: str, session_id: str | None) -> list[Agen
             elif bkind == "ToolUseBlock":
                 tool = getattr(block, "name", "tool")
                 raw_input = getattr(block, "input", None) or {}
-                summary = str(raw_input)[:200]
-                out.append(AgentEvent.tool_use(agent, session_id, tool, summary=summary))
+                out.append(AgentEvent.tool_use(agent, session_id, tool,
+                                               summary=tool_summary(tool, raw_input)))
         err = getattr(msg, "error", None)
         if err == "rate_limit":
             out.append(AgentEvent.limit_reached(agent, session_id, provider="anthropic",
