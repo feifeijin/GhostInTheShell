@@ -187,6 +187,13 @@ class EscalationService:
         reason = tx.escalation_reason
         tx.human_note = note[:2000]
         tx.resumed_at = utcnow()
+        if reason is EscalationReason.POLICY_BLOCK:
+            # This is the approval gate, and resolving it *is* the approval. Without
+            # recording that, the next tick would reach the same gate and ask again,
+            # so "yes" would produce an identical prompt rather than a push — an
+            # approval loop, which is worse than no gate at all because it looks
+            # like it is working.
+            tx.publish_approved = True
         tx.state = fsm.transition_task(T.NEEDS_HUMAN, target)
         # Keep the reason and detail: the retro counts interventions from events, but
         # a person reading the row later deserves to know what happened here.

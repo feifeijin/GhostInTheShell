@@ -73,6 +73,12 @@ log = logging.getLogger(__name__)
 T = TaskExecutionState
 X = SprintExecutionState
 
+#: How many times to retry a push before handing it to a human. A rejected push is
+#: usually rejected for a reason that waiting does not change — a non-fast-forward
+#: stays a non-fast-forward — and the unbounded version of this retried every six
+#: seconds indefinitely, which is a busy loop wearing a retry's clothes.
+MAX_PUBLISH_ATTEMPTS = 3
+
 
 class SprintOrchestrator:
     def __init__(self, store: StateStore, bus: EventBus, provider: ScrumProvider,
@@ -249,6 +255,29 @@ class SprintOrchestrator:
                 tx, EscalationReason.MERGE_AUTHORITY,
                 f"branch {tx.branch} is ready; merge it when you are happy with it")
             return
+        # The approval gate. This lived only in the Supervisor, which publishes
+        # standalone v0.1 runs — so a project registered with --require-approval
+        # pushed anyway whenever its work came through a sprint. Pushing is the
+        # first irreversible act in the pipeline; gating it on one of the two paths
+        # that perform it is the same as not gating it.
+        if project.require_approval and not tx.publish_approved:
+            await self._escalate(
+                project, tx, EscalationReason.POLICY_BLOCK,
+                f"ready to push {tx.branch} and open a pull request, and this "
+                f"project asks first.\n"
+                f"  approve: shellmate needs-me resolve {tx.id} --note approved\n"
+                f"  decline: shellmate needs-me cancel {tx.id}  "
+                f"(the branch and its commits are kept)")
+            return
+
+        if tx.publish_attempts >= MAX_PUBLISH_ATTEMPTS:
+            await self._escalate(
+                project, tx, EscalationReason.UNRECOVERABLE_ERROR,
+                f"pushing {tx.branch} failed {tx.publish_attempts} times; retrying "
+                f"further would only repeat it. Push by hand to see the error in "
+                f"full: git -C {project.path} push origin {tx.branch}")
+            return
+
         runs = await self.store.list_runs(task_execution_id=tx.id)
         if not runs:
             return
@@ -267,11 +296,15 @@ class SprintOrchestrator:
                 await self._escalate(project, tx, EscalationReason.UNRECOVERABLE_ERROR,
                                      f"publishing failed and retrying cannot help: {exc}")
             else:
-                log.warning("publish failed for %s (will retry): %s",
-                            tx.external_task_id, exc)
+                tx.publish_attempts += 1
+                await self.store.upsert_task_execution(tx)
+                log.warning("publish failed for %s (attempt %d/%d): %s",
+                            tx.external_task_id, tx.publish_attempts,
+                            MAX_PUBLISH_ATTEMPTS, exc)
             return
         tx.pr_url = result.pr_url
         tx.published_branch = result.branch
+        tx.publish_attempts = 0
         await self.store.upsert_task_execution(tx)
         await self._to_task(project, tx, T.IN_PR_REVIEW,
                             f"pull request {'opened' if result.created else 'updated'}")

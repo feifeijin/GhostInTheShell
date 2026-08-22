@@ -408,3 +408,163 @@ async def test_a_failing_write_back_never_fails_the_task(env):
 
     sx = (await store.list_sprint_executions(project_id=project.id))[0]
     assert (await _executions(store, sx.id))[0].state is T.IN_PROGRESS
+
+
+# ── the approval gate, on the path that publishes ───────────────────────────
+class RecordingPublisher:
+    """A publisher that says whether it was called. That is the whole assertion."""
+
+    def __init__(self, fail: Exception | None = None) -> None:
+        self.calls = 0
+        self.fail = fail
+
+    def enabled_for(self, project) -> bool:
+        return True
+
+    async def publish(self, *a, **kw):
+        self.calls += 1
+        if self.fail:
+            raise self.fail
+        from types import SimpleNamespace
+        return SimpleNamespace(pr_url="https://x/pr/1", branch="b", created=True)
+
+
+async def _tx_ready_to_publish(store, project, approved=False, attempts=0):
+    from shellmate.core.models import SprintExecution, TaskExecution
+    sx = SprintExecution(project_id=project.id, provider="file",
+                         external_sprint_id="s1")
+    await store.upsert_sprint_execution(sx)
+    tx = TaskExecution(sprint_execution_id=sx.id, project_id=project.id,
+                       provider="file", external_task_id="RS-1",
+                       branch="agent/sprint-1/rs-1", state=T.PUBLISHING,
+                       publish_approved=approved, publish_attempts=attempts)
+    await store.upsert_task_execution(tx)
+    # _publish reads the Task's last Run to know what to push. Without one it
+    # returns quietly, which would make these tests pass for the wrong reason.
+    from shellmate.core.models import Run, Task
+    order = Task(project_id=project.id, title="[developer] RS-1", prompt="p")
+    await store.add_task(order)
+    await store.add_run(Run(task_id=order.id, project_id=project.id, agent="mock",
+                            task_execution_id=tx.id, branch=tx.branch))
+    return tx
+
+
+async def test_a_project_that_asks_first_is_not_pushed_without_asking(env):
+    """The gate lived only in the Supervisor, which publishes standalone v0.1 runs.
+    Sprint tasks publish through the Orchestrator, which never consulted the flag —
+    so `--require-approval` was recorded and ignored, and the first irreversible
+    act in the pipeline happened unasked."""
+    store, project, scrum, make = env
+    project.require_approval = True
+    await store.upsert_project(project)
+    publisher = RecordingPublisher()
+    orch = make(publisher=publisher)
+
+    tx = await _tx_ready_to_publish(store, project)
+    await orch._publish(project, tx, ref("RS-1"))
+
+    assert publisher.calls == 0, "pushed without asking"
+    after = await store.get_task_execution(tx.id)
+    assert after.state is T.NEEDS_HUMAN
+    assert after.escalation_reason is EscalationReason.POLICY_BLOCK
+    assert "needs-me resolve" in after.escalation_detail
+
+
+async def test_approving_actually_lets_it_push(env):
+    store, project, scrum, make = env
+    project.require_approval = True
+    await store.upsert_project(project)
+    publisher = RecordingPublisher()
+    orch = make(publisher=publisher)
+
+    tx = await _tx_ready_to_publish(store, project, approved=True)
+    await orch._publish(project, tx, ref("RS-1"))
+
+    assert publisher.calls == 1
+
+
+async def test_resolving_the_gate_is_the_approval(env):
+    """Otherwise the next tick asks again and "yes" produces another prompt — an
+    approval loop, which is worse than no gate because it looks like it works."""
+    store, project, scrum, make = env
+    project.require_approval = True
+    await store.upsert_project(project)
+    orch = make(publisher=RecordingPublisher())
+
+    tx = await _tx_ready_to_publish(store, project)
+    await orch._publish(project, tx, ref("RS-1"))
+
+    escalated = await store.get_task_execution(tx.id)
+    resumed = await orch.escalations.resolve(escalated, note="approved")
+
+    assert resumed.publish_approved is True
+
+
+async def test_declining_keeps_the_branch(env):
+    """Cancel means "I will take it from here", not "throw the work away"."""
+    store, project, scrum, make = env
+    project.require_approval = True
+    await store.upsert_project(project)
+    orch = make(publisher=RecordingPublisher())
+
+    tx = await _tx_ready_to_publish(store, project)
+    await orch._publish(project, tx, ref("RS-1"))
+    cancelled = await orch.escalations.cancel(
+        await store.get_task_execution(tx.id), note="pushing it myself")
+
+    assert cancelled.branch == "agent/sprint-1/rs-1"
+
+
+async def test_a_project_that_did_not_ask_is_published_straight_away(env):
+    """The gate is opt-in. Default behaviour must not change."""
+    store, project, scrum, make = env
+    publisher = RecordingPublisher()
+    orch = make(publisher=publisher)
+
+    tx = await _tx_ready_to_publish(store, project)
+    await orch._publish(project, tx, ref("RS-1"))
+
+    assert publisher.calls == 1
+
+
+# ── a rejected push is not retried forever ──────────────────────────────────
+async def test_a_failing_push_is_bounded_then_handed_over(env):
+    """A non-fast-forward rejection never becomes a fast-forward by waiting. The
+    unbounded version retried every six seconds indefinitely."""
+    from shellmate.core.ports import PublishError
+    store, project, scrum, make = env
+    publisher = RecordingPublisher(
+        fail=PublishError("git push failed: non-fast-forward", error_class="push",
+                          fatal=False))
+    orch = make(publisher=publisher)
+
+    tx = await _tx_ready_to_publish(store, project)
+    for _ in range(6):
+        tx = await store.get_task_execution(tx.id)
+        if tx.state is T.NEEDS_HUMAN:
+            break
+        await orch._publish(project, tx, ref("RS-1"))
+
+    assert publisher.calls <= 3, "retried past the ceiling"
+    final = await store.get_task_execution(tx.id)
+    assert final.state is T.NEEDS_HUMAN
+    assert "push by hand" in final.escalation_detail.lower()
+
+
+async def test_a_successful_push_clears_the_attempt_count(env):
+    """Otherwise a task that failed twice early would have two strikes against it
+    forever, and would give up early on an unrelated retry months later."""
+    from shellmate.core.ports import PublishError
+    store, project, scrum, make = env
+    publisher = RecordingPublisher(
+        fail=PublishError("transient", error_class="net", fatal=False))
+    orch = make(publisher=publisher)
+
+    tx = await _tx_ready_to_publish(store, project)
+    await orch._publish(project, tx, ref("RS-1"))
+    assert (await store.get_task_execution(tx.id)).publish_attempts == 1
+
+    publisher.fail = None
+    tx = await store.get_task_execution(tx.id)
+    await orch._publish(project, tx, ref("RS-1"))
+    assert (await store.get_task_execution(tx.id)).publish_attempts == 0

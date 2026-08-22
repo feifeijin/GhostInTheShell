@@ -407,9 +407,10 @@ class SqliteStore:
             " completed_subtask_ids, review_iterations, pr_review_iterations,"
             " escalation_reason, escalation_detail, escalation_draft, human_note,"
             " escalated_at, resumed_at,"
-            " state_before_escalation, usage, budget, error, created_at, updated_at)"
+            " state_before_escalation, usage, budget, publish_approved, publish_attempts,"
+            " error, created_at, updated_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-            " ?, ?, ?, ?, ?, ?, ?)"
+            " ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(sprint_execution_id, external_task_id) DO UPDATE SET"
             " external_url=excluded.external_url, title=excluded.title,"
             " priority=excluded.priority, state=excluded.state, branch=excluded.branch,"
@@ -431,6 +432,8 @@ class SqliteStore:
             # concurrent Run spent in between — and the whole point of a ceiling is
             # that the number it guards is not quietly wrong.
             " budget=excluded.budget,"
+            " publish_approved=excluded.publish_approved,"
+            " publish_attempts=excluded.publish_attempts,"
             " error=excluded.error, updated_at=excluded.updated_at",
             (tx.id, tx.sprint_execution_id, tx.project_id, tx.provider,
              tx.external_task_id, tx.external_url, tx.title, tx.priority, tx.state.value,
@@ -442,7 +445,8 @@ class SqliteStore:
              _dt(tx.escalated_at) if tx.escalated_at else None,
              _dt(tx.resumed_at) if tx.resumed_at else None,
              tx.state_before_escalation.value if tx.state_before_escalation else None,
-             tx.usage.model_dump_json(), tx.budget.model_dump_json(), tx.error,
+             tx.usage.model_dump_json(), tx.budget.model_dump_json(),
+             int(tx.publish_approved), tx.publish_attempts, tx.error,
              _dt(tx.created_at), _dt(tx.updated_at)))
         await self.db.commit()
 
@@ -538,6 +542,8 @@ class SqliteStore:
             state_before_escalation=TaskExecutionState(before) if before else None,
             usage=Usage.model_validate_json(row["usage"]),
             budget=Budget.model_validate_json(row["budget"] or "{}"),
+            publish_approved=bool(row["publish_approved"]),
+            publish_attempts=row["publish_attempts"],
             error=row["error"],
             created_at=_parse_dt(row["created_at"]),
             updated_at=_parse_dt(row["updated_at"]))

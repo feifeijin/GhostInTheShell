@@ -345,6 +345,11 @@ class TaskExecution(BaseModel):
     #: by "what did this task cost", and the one the task ceiling is checked against.
     usage: Usage = Field(default_factory=Usage)
     budget: Budget = Field(default_factory=Budget)
+    #: A human said yes to pushing this Task, once. Persisted so the decision
+    #: survives a restart: re-asking after every daemon bounce is how an approval
+    #: prompt becomes noise, and a prompt people dismiss reflexively protects nothing.
+    publish_approved: bool = False
+    publish_attempts: int = 0
     error: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
