@@ -366,5 +366,15 @@ def test_the_toolchain_is_linked_at_session_start_not_worktree_creation():
     assert "share_into" not in inspect.getsource(RunSupervisor._handle_preparing), (
         "linking at worktree creation misses the adopted, resumed and "
         "coordinator-handed paths")
-    assert "_ensure_toolchain" in inspect.getsource(RunSupervisor._handle_running), (
-        "nothing links the toolchain before an agent starts")
+
+    # _start_session is the single choke point: both _handle_running and
+    # _handle_resuming call it, and guarding only one of *them* was the third
+    # version of this bug.
+    assert "_ensure_toolchain" in inspect.getsource(RunSupervisor._start_session), (
+        "the toolchain must be linked inside _start_session, not in one of its "
+        "callers — there is more than one caller")
+    for caller in (RunSupervisor._handle_running, RunSupervisor._handle_resuming):
+        assert "_start_session" in inspect.getsource(caller)
+        assert "_ensure_toolchain" not in inspect.getsource(caller), (
+            "a caller is doing setup that belongs in _start_session; the next "
+            "caller added will forget it")

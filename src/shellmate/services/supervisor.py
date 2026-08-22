@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import Enum
+from pathlib import Path
 
 from shellmate.core import fsm
 from shellmate.core.events import AgentEvent, AgentEventType, EventKind, PlatformEvent, utcnow
@@ -277,8 +278,6 @@ class RunSupervisor:
                     gate_feedback=self._gate_feedback)
             self._answer = None
             self._gate_feedback = None
-            self._ensure_toolchain(run, project)
-            await self._load_task_budget(run)
             await self._start_session(run, task, project, adapter, instructions, resume_sid)
 
         outcome = await self._consume_stretch(run, adapter)
@@ -494,6 +493,15 @@ class RunSupervisor:
     # -- session mechanics -------------------------------------------------
     async def _start_session(self, run: Run, task, project, adapter,
                              instructions: str, resume_sid: str | None) -> None:
+        # Everything the agent needs in place happens *here*, not in the callers.
+        # There are two callers — _handle_running and _handle_resuming — and putting
+        # this in one of them is precisely the bug that shipped three times: linking
+        # at worktree creation missed the sprint path, hoisting it out of the
+        # creation branch missed adoption, and guarding _handle_running missed
+        # resume. One choke point, so a fourth entry cannot reintroduce it.
+        self._ensure_toolchain(run, project)
+        await self._load_task_budget(run)
+
         # A Scrum run carries a role, which decides its system prompt and permissions
         # (ADR-0004). A standalone v0.1 run keeps the original ledger discipline
         # prompt and the configured permission mode.
@@ -603,6 +611,19 @@ class RunSupervisor:
                                              project.share_paths)
         if linked:
             log.info("run %s: linked %s into the worktree", run.id, ", ".join(linked))
+        # Sharing skips a source that is not there, which is right — but silently
+        # right is wrong here. If the operator asked for node_modules and it does
+        # not exist in the main checkout, every gate is about to die with
+        # `command not found`, and the cause deserves to be visible now rather than
+        # inferred from a gate failure twenty minutes later.
+        missing = [p for p in project.share_paths
+                   if not Path(run.worktree_path, p).exists()]
+        if missing:
+            log.warning(
+                "run %s: asked to share %s, but they are not in %s — gates that need "
+                "them will fail with 'command not found'. Install them in the main "
+                "checkout first.",
+                run.id, ", ".join(missing), project.path)
 
     async def _task_budget_violation(self, run: Run, tokens_in: int, tokens_out: int,
                                      cost_usd: float) -> str | None:
