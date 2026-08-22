@@ -232,9 +232,18 @@ class RunSupervisor:
                 await self._verify_base(project, task.base_ref)
             run.worktree_path, run.branch = await self.d.workspace.ensure_worktree(
                 project.path, run.id, f"shellmate/{run.id}", base=base)
-            self.d.workspace.share_into(project.path, run.worktree_path,
-                                        project.share_paths)
             await self.d.store.update_run(run)
+        # Outside the branch above on purpose. A sprint Run is handed a worktree the
+        # coordinator already made, so anything done only at creation time never
+        # happens for it — which is how `--share node_modules` silently applied to
+        # v0.1 runs and not to the sprint path, and every gate died with
+        # `vue-tsc: command not found`.
+        #
+        # This is a property of "the worktree must be usable", not of "we just made
+        # one", so it belongs on every path into RUNNING. It is idempotent and skips
+        # what is already linked.
+        self.d.workspace.share_into(project.path, run.worktree_path,
+                                    project.share_paths)
         # A worktree cut from a branch that has LEDGER.md committed inherits it.
         # Left alone, the agent reads a finished ledger for somebody else's task and
         # concludes there is nothing to do — so a foreign ledger is set aside here

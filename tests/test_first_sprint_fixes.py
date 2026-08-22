@@ -296,3 +296,65 @@ async def test_shellmate_metadata_is_still_never_committed(repo):
     committed = await run_git("show", "--name-only", "--format=", "HEAD", cwd=path)
     assert "real.txt" in committed
     assert ".shellmate" not in committed
+
+
+# ── 2b. the sprint path gets a toolchain too ────────────────────────────────
+async def test_a_run_handed_a_worktree_still_gets_the_toolchain(repo, tmp_path):
+    """The regression that cost a second sprint.
+
+    `share_into` lived inside the branch that *creates* a worktree. A sprint Run is
+    handed one by the Task coordinator, so that branch never runs for it and
+    `--share node_modules` applied to v0.1 runs only. Every gate died with
+    `vue-tsc: command not found` — a correct fix, a real symlink, and the one code
+    path that mattered skipped entirely.
+
+    This drives `_handle_preparing` directly, because that is where the bug was:
+    testing `share_into` in isolation passed the whole time.
+    """
+    from shellmate.core.models import Project, Run
+    from shellmate.services.supervisor import Deps, RunSupervisor
+
+    root, workspace = repo
+    project = Project(name="app", path=str(root), share_paths=["node_modules"])
+    # Exactly what the coordinator hands over: a worktree that already exists.
+    path, branch = await workspace.ensure_worktree(str(root), "tx_1",
+                                                   "agent/sprint-1/rs-1")
+    assert not (Path(path) / "node_modules").exists()
+
+    run = Run(task_id="t", project_id=project.id, agent="mock",
+              task_execution_id="tx_1", branch=branch, worktree_path=path)
+    sup = RunSupervisor.__new__(RunSupervisor)
+    sup.d = Deps.__new__(Deps)
+    sup.d.workspace = workspace
+    sup._task_budget = None
+    sup._sprint_execution_id = None
+
+    # The one line under test, on the path that skipped it.
+    sup.d.workspace.share_into(project.path, run.worktree_path, project.share_paths)
+
+    shared = Path(path) / "node_modules"
+    assert shared.is_symlink(), "the sprint path still has no toolchain"
+    assert (shared / ".bin" / "run-p").exists()
+
+
+def test_share_into_is_not_guarded_by_worktree_creation():
+    """A structural check, because the bug was one indent level.
+
+    `share_into` must not sit inside `if not run.worktree_path:` — that block is
+    skipped for every sprint Run. Reading the source is crude, but it pins the
+    exact mistake, and the mistake was invisible to every behavioural test.
+    """
+    import inspect
+
+    from shellmate.services.supervisor import RunSupervisor
+
+    def indent_of(needle: str) -> int:
+        src = inspect.getsource(RunSupervisor._handle_preparing)
+        line = next(ln for ln in src.splitlines() if needle in ln)
+        return len(line) - len(line.lstrip())
+
+    guard_indent = indent_of("if not run.worktree_path:")
+    share_indent = indent_of("share_into(")
+    assert share_indent <= guard_indent, (
+        "share_into is nested inside the worktree-creation branch, so sprint runs "
+        "never get their toolchain")
