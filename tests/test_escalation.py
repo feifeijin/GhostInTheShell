@@ -368,3 +368,55 @@ def test_the_reason_codes_all_have_human_readable_text():
         assert "_" not in text, reason
         assert text != reason.value.replace("_", " "), reason
         assert len(text.split()) >= 3, reason
+
+
+# ── pausing a task: reversible, unlike cancel ───────────────────────────────
+async def test_pausing_parks_a_task_without_undoing_anything(env):
+    """The gap: cancel is terminal and resolve only works at the boundary, so
+    "leave this one for now" had no expression — watching one task through the
+    pipeline meant destroying the other."""
+    store, svc, make_tx, _ch, _p = env
+    tx = await make_tx(T.IN_PROGRESS)
+
+    paused = await svc.pause(tx, note="testing RS-1 first")
+
+    assert paused.state is T.BLOCKED
+    assert paused.branch == tx.branch          # nothing undone
+    assert paused.human_note == "testing RS-1 first"
+
+
+async def test_a_paused_task_holds_no_sprint_slot(env):
+    """The point of pausing. BLOCKED is a wait state, so the other task can run."""
+    from shellmate.services.sprint_plan import occupies_slot
+    store, svc, make_tx, _ch, _p = env
+    tx = await make_tx(T.IN_PROGRESS)
+    assert occupies_slot(tx)
+
+    assert not occupies_slot(await svc.pause(tx))
+
+
+async def test_resolve_un_pauses_without_needing_a_second_verb(env):
+    store, svc, make_tx, _ch, _p = env
+    tx = await make_tx(T.IN_PROGRESS)
+    await svc.pause(tx, note="later")
+
+    resumed = await svc.resolve(await store.get_task_execution(tx.id),
+                                note="go ahead")
+
+    assert resumed.state is T.READY
+    assert (await store.get_task_execution(tx.id)).state is T.READY
+
+
+async def test_pausing_a_finished_task_does_nothing(env):
+    store, svc, make_tx, _ch, _p = env
+    tx = await make_tx(T.DONE)
+    assert (await svc.pause(tx)).state is T.DONE
+
+
+async def test_pausing_twice_is_harmless(env):
+    store, svc, make_tx, _ch, _p = env
+    tx = await make_tx(T.IN_PROGRESS)
+    once = await svc.pause(tx, note="first")
+    twice = await svc.pause(once, note="second")
+    assert twice.state is T.BLOCKED
+    assert twice.human_note == "first", "the second pause overwrote the reason"

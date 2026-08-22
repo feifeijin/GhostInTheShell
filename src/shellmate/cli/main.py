@@ -19,6 +19,7 @@ from shellmate.core.models import (
     MergePolicy,
     Project,
     Task,
+    TaskExecutionState,
     TaskState,
 )
 from shellmate.core.ports import InboundCommand
@@ -773,6 +774,32 @@ def needs_resolve(
             svc = EscalationService(store, EventBus(store))
             tx = await svc.resolve(tx, note)
             return f"{tx.id} resumed as {tx.state.value}"
+        finally:
+            await store.close()
+    typer.echo(_run(go()))
+
+
+@needs_app.command("pause")
+def needs_pause(execution_id: str = typer.Argument(..., help="Task execution id"),
+                note: str = typer.Option("", "--note", "-n")) -> None:
+    """Park a task. Nothing is undone; resume it with `needs-me resolve`.
+
+    Use this to watch one task through the pipeline without a second one competing
+    for the sprint's slot. Unlike `cancel`, this is reversible: the branch, the
+    worktree and the ledger stay exactly as the agent left them.
+    """
+    async def go() -> str:
+        store = await _open_store(_cfg())
+        try:
+            tx = await store.get_task_execution(execution_id)
+            if tx is None:
+                return f"no such task execution: {execution_id}"
+            was = tx.state.value
+            tx = await EscalationService(store, EventBus(store)).pause(tx, note)
+            if tx.state is not TaskExecutionState.BLOCKED:
+                return f"{tx.id} is {was}; nothing to pause"
+            return (f"{tx.id} paused (was {was}); branch {tx.branch or '-'} untouched\n"
+                    f"resume: shellmate needs-me resolve {tx.id}")
         finally:
             await store.close()
     typer.echo(_run(go()))

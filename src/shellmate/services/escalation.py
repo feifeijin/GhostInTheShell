@@ -175,7 +175,23 @@ class EscalationService:
         into the next agent prompt by the coordinator — resuming without it would
         walk straight back into the same wall.
         """
-        if tx.state is not T.NEEDS_HUMAN:
+        # BLOCKED as well as NEEDS_HUMAN: a paused Task is also one waiting on you,
+        # and needing a second verb to un-pause would be a distinction the operator
+        # has no reason to care about. BLOCKED leads only to READY, so it re-enters
+        # the sprint at the top of the loop and the orchestrator decides the rest.
+        if tx.state not in (T.NEEDS_HUMAN, T.BLOCKED):
+            return tx
+        if tx.state is T.BLOCKED:
+            tx.human_note = note[:2000] or tx.human_note
+            tx.state = fsm.transition_task(T.BLOCKED, T.READY)
+            tx.state_before_escalation = None
+            await self.store.upsert_task_execution(tx)
+            await self.bus.publish(PlatformEvent(
+                kind=EventKind.TASK_EXEC_STATE, project_id=tx.project_id,
+                data={"task_execution_id": tx.id,
+                      "external_task_id": tx.external_task_id,
+                      "from": T.BLOCKED.value, "to": T.READY.value,
+                      "note": f"resumed by human: {note[:120]}"}))
             return tx
 
         target = resume_to or self._resume_target(tx)
@@ -224,6 +240,35 @@ class EscalationService:
         if prior in fsm.TASK_TERMINAL_STATES:
             return _FALLBACK_RESUME
         return prior
+
+    async def pause(self, tx: TaskExecution, note: str = "") -> TaskExecution:
+        """Park a Task. Reversible, unlike cancel.
+
+        The gap this fills: cancel is terminal and resolve only works at the
+        boundary, so "leave this one alone for now, I will come back to it" had no
+        expression — an operator wanting to watch one task through the pipeline had
+        to destroy the other one.
+
+        BLOCKED is the right state and already existed: it is a *wait* state, so a
+        paused Task holds no sprint slot, and the only way out of it is back to
+        READY. Nothing is undone — the branch, the worktree and the ledger are
+        exactly as the agent left them.
+        """
+        if tx.state in fsm.TASK_TERMINAL_STATES or tx.state is T.BLOCKED:
+            return tx
+        before = tx.state
+        tx.human_note = note[:2000]
+        # Remembered so resuming can say what was interrupted. Reusing the
+        # escalation field would be a lie: nothing escalated, a human chose this.
+        tx.state_before_escalation = before
+        tx.state = fsm.transition_task(before, T.BLOCKED)
+        await self.store.upsert_task_execution(tx)
+        await self.bus.publish(PlatformEvent(
+            kind=EventKind.TASK_EXEC_STATE, project_id=tx.project_id,
+            data={"task_execution_id": tx.id, "external_task_id": tx.external_task_id,
+                  "from": before.value, "to": T.BLOCKED.value,
+                  "note": f"paused by human: {note[:120]}"}))
+        return tx
 
     async def cancel(self, tx: TaskExecution, note: str = "") -> TaskExecution:
         """The human decided this Task should not continue. Their call, not ours."""
