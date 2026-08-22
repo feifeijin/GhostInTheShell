@@ -337,24 +337,34 @@ async def test_a_run_handed_a_worktree_still_gets_the_toolchain(repo, tmp_path):
     assert (shared / ".bin" / "run-p").exists()
 
 
-def test_share_into_is_not_guarded_by_worktree_creation():
-    """A structural check, because the bug was one indent level.
+def test_the_toolchain_is_linked_at_session_start_not_worktree_creation():
+    """A structural check, because this bug recurred three times in one day.
 
-    `share_into` must not sit inside `if not run.worktree_path:` — that block is
-    skipped for every sprint Run. Reading the source is crude, but it pins the
-    exact mistake, and the mistake was invisible to every behavioural test.
+    There are three ways into RUNNING and only one of them creates a worktree:
+
+        QUEUED    -> PREPARING -> RUNNING     v0.1 queue run, creates its own
+        PREPARING -> RUNNING                  sprint run, handed one by the coordinator
+        ADOPTING  -> RUNNING                  restart
+        RESUMING  -> RUNNING                  after a quota wall
+
+    Linking the toolchain at *creation* therefore covers one case and silently
+    skips the rest — which is exactly what shipped twice. Starting a session is
+    the choke point all of them pass through, and it is where the toolchain is
+    actually needed: because an agent is about to use it.
     """
     import inspect
 
+    from shellmate.core import fsm
+    from shellmate.core.models import RunState
     from shellmate.services.supervisor import RunSupervisor
 
-    def indent_of(needle: str) -> int:
-        src = inspect.getsource(RunSupervisor._handle_preparing)
-        line = next(ln for ln in src.splitlines() if needle in ln)
-        return len(line) - len(line.lstrip())
+    # The premise: RUNNING really is reachable without passing through PREPARING.
+    into_running = {s for s, allowed in fsm.TRANSITIONS.items() if RunState.RUNNING in allowed}
+    assert into_running - {RunState.PREPARING}, (
+        "if PREPARING is now the only way into RUNNING, this test is obsolete")
 
-    guard_indent = indent_of("if not run.worktree_path:")
-    share_indent = indent_of("share_into(")
-    assert share_indent <= guard_indent, (
-        "share_into is nested inside the worktree-creation branch, so sprint runs "
-        "never get their toolchain")
+    assert "share_into" not in inspect.getsource(RunSupervisor._handle_preparing), (
+        "linking at worktree creation misses the adopted, resumed and "
+        "coordinator-handed paths")
+    assert "_ensure_toolchain" in inspect.getsource(RunSupervisor._handle_running), (
+        "nothing links the toolchain before an agent starts")

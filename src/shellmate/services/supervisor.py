@@ -233,17 +233,6 @@ class RunSupervisor:
             run.worktree_path, run.branch = await self.d.workspace.ensure_worktree(
                 project.path, run.id, f"shellmate/{run.id}", base=base)
             await self.d.store.update_run(run)
-        # Outside the branch above on purpose. A sprint Run is handed a worktree the
-        # coordinator already made, so anything done only at creation time never
-        # happens for it — which is how `--share node_modules` silently applied to
-        # v0.1 runs and not to the sprint path, and every gate died with
-        # `vue-tsc: command not found`.
-        #
-        # This is a property of "the worktree must be usable", not of "we just made
-        # one", so it belongs on every path into RUNNING. It is idempotent and skips
-        # what is already linked.
-        self.d.workspace.share_into(project.path, run.worktree_path,
-                                    project.share_paths)
         # A worktree cut from a branch that has LEDGER.md committed inherits it.
         # Left alone, the agent reads a finished ledger for somebody else's task and
         # concludes there is nothing to do — so a foreign ledger is set aside here
@@ -288,6 +277,7 @@ class RunSupervisor:
                     gate_feedback=self._gate_feedback)
             self._answer = None
             self._gate_feedback = None
+            self._ensure_toolchain(run, project)
             await self._load_task_budget(run)
             await self._start_session(run, task, project, adapter, instructions, resume_sid)
 
@@ -590,6 +580,29 @@ class RunSupervisor:
                 outcome = _VERDICTS[ev.type]
                 self._last_event = ev
         return outcome or Outcome.ENDED
+
+    def _ensure_toolchain(self, run: Run, project) -> None:
+        """Link the project's shared paths in, immediately before an agent starts.
+
+        Deliberately *not* at worktree creation, which is where this lived and where
+        it kept missing. There are three ways into RUNNING and creation is only one
+        of them: a sprint Run is handed a worktree by the coordinator, an adopted
+        Run goes ADOPTING -> RUNNING after a restart, and a resumed Run goes
+        RESUMING -> RUNNING after a quota wall. Two of those skipped PREPARING
+        entirely, so `--share node_modules` silently did nothing and every gate died
+        with `command not found`.
+
+        Starting a session is the one choke point all three pass through. It is also
+        the moment the guarantee is actually needed — the toolchain has to exist
+        because an agent is about to use it, not because a directory was created.
+        Idempotent, and a few stat calls against a symlink that is usually there.
+        """
+        if not run.worktree_path or not getattr(project, "share_paths", None):
+            return
+        linked = self.d.workspace.share_into(project.path, run.worktree_path,
+                                             project.share_paths)
+        if linked:
+            log.info("run %s: linked %s into the worktree", run.id, ", ".join(linked))
 
     async def _task_budget_violation(self, run: Run, tokens_in: int, tokens_out: int,
                                      cost_usd: float) -> str | None:
