@@ -20,7 +20,7 @@
 > every Run it spawns; `shellmate reset` clears a test run without touching your
 > repo. Both were prerequisites for testing again after the first sprint spent two
 > quota windows without finishing.
-> Last verified: **590 tests green**, ruff clean
+> Last verified: **593 tests green**, ruff clean
 
 ## ▶️ Next action — **yours, not mine**
 
@@ -159,7 +159,7 @@ GhostInTheShell/            # ShellMate source (this repo)
 .venv/bin/pip install '.[claude,api]' --force-reinstall --no-deps
 
 # tests
-PYTHONPATH=src .venv/bin/pytest -q          # 590 tests, ~40s
+PYTHONPATH=src .venv/bin/pytest -q          # 593 tests, ~40s
 .venv/bin/ruff check src tests
 
 # demos / acceptance

@@ -8,11 +8,13 @@ from persisted state, so any step that is not idempotent shows up here immediate
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
 from shellmate.adapters.store.sqlite import SqliteStore
+from shellmate.core.events import utcnow
 from shellmate.core.models import (
     AgentRole,
     EscalationReason,
@@ -286,3 +288,60 @@ async def test_a_task_waiting_on_a_human_is_never_touched(env):
         step = await advance(coord, project, sx, tx)
         assert step.action == "waiting"
         assert tx.state is parked
+
+
+# ── resolving an escalation must actually resolve it ────────────────────────
+async def test_a_resolved_failure_is_not_escalated_again(env):
+    """The escalate/resolve loop.
+
+    A failed Run does not stop being the newest Run — nothing replaces it until a
+    new one starts. So the coordinator re-read the same row every tick and raised
+    the identical escalation seconds after the human cleared it. Resolving produced
+    another prompt, and the Task could never leave the boundary.
+
+    Seen live: RS-2 came back with a byte-identical `vue-tsc: command not found`
+    two minutes after being resolved, with no agent run in between.
+    """
+    store, project, sx, tx, coord, _vcs, _wt = env
+    tx.state = T.IN_PROGRESS
+    await store.upsert_task_execution(tx)
+    await finished_run(store, project, tx, state=RunState.FAILED, error="the gate could not run: npm run type-check")
+
+    first = await coord.advance(project, sx, tx, TASK, SPRINT)
+    assert first.action == "escalate"
+    assert (await store.get_task_execution(tx.id)).state is T.NEEDS_HUMAN
+
+    resumed = await coord.escalations.resolve(
+        await store.get_task_execution(tx.id), note="node_modules is linked now")
+
+    second = await coord.advance(project, sx, resumed, TASK, SPRINT)
+    assert second.action == "run", "bounced straight back to the boundary"
+    assert second.role is AgentRole.DEVELOPER
+
+
+async def test_the_humans_note_reaches_the_retry(env):
+    """Resuming without it walks into the same wall again."""
+    store, project, sx, tx, coord, _vcs, _wt = env
+    tx.state = T.IN_PROGRESS
+    await store.upsert_task_execution(tx)
+    await finished_run(store, project, tx, state=RunState.FAILED, error="gate failed")
+    await coord.advance(project, sx, tx, TASK, SPRINT)
+    resumed = await coord.escalations.resolve(
+        await store.get_task_execution(tx.id), note="the toolchain is installed now")
+
+    step = await coord.advance(project, sx, resumed, TASK, SPRINT)
+    assert "the toolchain is installed now" in step.prompt
+    assert "authoritative" in step.prompt.lower()
+
+
+async def test_a_failure_the_human_has_not_seen_still_escalates(env):
+    """The guard is "already handled", not "ever resumed". A Task resumed an hour
+    ago that fails again now is a new failure and must still reach a human."""
+    store, project, sx, tx, coord, _vcs, _wt = env
+    tx.state = T.IN_PROGRESS
+    tx.resumed_at = utcnow() - timedelta(hours=1)
+    await store.upsert_task_execution(tx)
+    await finished_run(store, project, tx, state=RunState.FAILED, error="a brand new failure")
+
+    step = await coord.advance(project, sx, tx, TASK, SPRINT)
+    assert step.action == "escalate"

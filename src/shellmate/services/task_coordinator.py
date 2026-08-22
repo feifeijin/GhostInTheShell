@@ -55,6 +55,20 @@ MAX_PR_ITERATIONS = 3
 _FINISHED = (RunState.COMPLETED, RunState.FAILED, RunState.CANCELLED)
 
 
+def _already_handled(tx, run) -> bool:
+    """Has a human already dealt with this failed Run?
+
+    A resolved failure does not stop being the newest Run — nothing replaces it
+    until a new one starts. Without this the coordinator re-escalates on the same
+    row every tick, so resolving produces an identical prompt seconds later and the
+    Task can never leave the boundary.
+
+    The comparison is by time: the human resolved *after* this Run ended, so they
+    were looking at it when they decided.
+    """
+    return bool(tx.resumed_at and run.updated_at and tx.resumed_at >= run.updated_at)
+
+
 @dataclass
 class Advance:
     """What the coordinator decided. Returned so the orchestrator can log and test."""
@@ -93,10 +107,24 @@ class TaskCoordinator:
         last = runs[-1] if runs else None
 
         if tx.state in (T.IN_PROGRESS, T.REWORK, T.PR_REWORK) and last is not None:
-            if last.state is RunState.FAILED:
+            if last.state is RunState.FAILED and not _already_handled(tx, last):
                 return await self._escalate(
                     project, tx, EscalationReason.UNRECOVERABLE_ERROR,
                     f"the {last.role.value} run failed: {last.error or 'no detail'}")
+            if last.state is RunState.FAILED:
+                # The human resolved this failure; the failed Run is simply the most
+                # recent one and will stay that way until a new Run replaces it.
+                # Escalating on it again would bounce the Task straight back to the
+                # boundary — resolve, escalate, resolve, with nothing in between.
+                await self._to(project, tx, T.IN_PROGRESS,
+                               "retrying after the failure was resolved")
+                return Advance(
+                    "run", "human resolved the failure; starting a fresh run",
+                    role=last.role or AgentRole.DEVELOPER,
+                    prompt=developer_instructions(
+                        task, subtask_svc.for_prompt(
+                            subtask_svc.next_subtask(tx, subtasks or [])))
+                    + prompt_suffix(tx))
             if last.state is RunState.CANCELLED:
                 await self._to(project, tx, T.CANCELLED, "run cancelled")
                 return Advance("done", "cancelled")
